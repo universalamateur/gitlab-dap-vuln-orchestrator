@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from .api.client import GitlabClient
 from .api.mutations import CREATE_ISSUE_FROM_VULNS, DISMISS_VULNS_BULK
-from .api.queries import VULN_POLL_QUERY, VULNERABILITIES_QUERY
+from .api.queries import VULN_POLL_QUERY, VULN_STATE_QUERY, VULNERABILITIES_QUERY
 from .api.version import GitlabVersion
 from .api.workflows import WorkflowTrigger
 from .domain import Classification, PartitionAction, ResolutionKind
@@ -45,6 +45,22 @@ class ResolutionOutcome:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class ValidationResult:
+    """Stage 5 outcome per vuln.
+
+    pipeline_url is None in v0.1 — pipeline polling is deferred to v0.2
+    (V0.2-PUNCHLIST #20). The state re-query is sufficient when the customer
+    has VMP auto_resolve policy active (SPEC §8 customer setup step 8).
+    """
+
+    vuln_gid: str
+    post_state: str
+    auto_resolved: bool
+    pipeline_url: str | None
+    notes: str
+
+
 @dataclass
 class RunRecord:
     """Aggregate output of a single Orchestrator.run() invocation.
@@ -59,7 +75,7 @@ class RunRecord:
     triage: list[TriageResult]
     decisions: list[PartitionDecision]
     outcomes: list[ResolutionOutcome]
-    validations: list = field(default_factory=list)  # filled in M3 by ValidationResult
+    validations: list[ValidationResult] = field(default_factory=list)
 
 
 def _make_run_id() -> str:
@@ -373,25 +389,70 @@ class Orchestrator:
         return outcomes
 
     # ------------------------------------------------------------------
+    # Stage 5 — VALIDATE
+    # ------------------------------------------------------------------
+
+    def validate(
+        self,
+        outcomes: list[ResolutionOutcome],
+        *,
+        skip: bool = False,
+    ) -> list[ValidationResult]:
+        """Stage 5: VALIDATE.
+
+        Re-queries Vulnerability.state for each ISSUE_LINKED / MR_CREATED outcome
+        and records whether VMP auto_resolve has closed the loop. Pipeline polling
+        and human-merged-fix detection are deferred to v0.2 — see V0.2-PUNCHLIST
+        #20 and #21.
+
+        skip: when True (e.g. --skip-validate flag), returns empty list without
+        any GraphQL calls. Same as ctx.validate_enabled=False.
+        """
+        if skip:
+            return []
+
+        results: list[ValidationResult] = []
+        for o in outcomes:
+            # Only ISSUE_LINKED (V1) and MR_CREATED (V2 dead-code in v0.1) are
+            # candidates for state re-query. DISMISSED and HUMAN_DEFERRED are
+            # already-terminal from the orchestrator's perspective.
+            if o.kind not in (ResolutionKind.ISSUE_LINKED, ResolutionKind.MR_CREATED):
+                continue
+            data = self.ctx.client.graphql(VULN_STATE_QUERY, {"id": o.vuln_gid})
+            vrec = (data or {}).get("vulnerability") or {}
+            post_state = vrec.get("state") or "UNKNOWN"
+            auto_resolved = post_state == "RESOLVED"
+            note = (
+                "VMP auto_resolve closed the loop"
+                if auto_resolved
+                else f"vuln still {post_state}; awaiting fix merge + scanner re-run"
+            )
+            results.append(
+                ValidationResult(
+                    vuln_gid=o.vuln_gid,
+                    post_state=post_state,
+                    auto_resolved=auto_resolved,
+                    pipeline_url=None,  # deferred to v0.2 (V0.2-PUNCHLIST #20)
+                    notes=note,
+                )
+            )
+        return results
+
+    # ------------------------------------------------------------------
     # Stage 1-4 — run() pipeline
     # ------------------------------------------------------------------
 
     def run(self) -> RunRecord:
-        """End-to-end pipeline. M2 covers Stages 1-4; M3 will add 5-6.
-
-        Resolves project_id internally via resolve_project_id() (Errata E3),
-        so callers only need to construct OrchestratorContext with project_path.
-        """
+        """End-to-end pipeline. M3 adds Stage 5 VALIDATE."""
         run_id = _make_run_id()
         vulns = self.select()
-        # resolve_project_id() returns the cached value if select() populated it,
-        # else falls back to a REST GET /api/v4/projects/<encoded path>.
         project_id = self.resolve_project_id()
         triage = self.triage(vulns, project_id=project_id)
         decisions = self.partition(vulns, triage)
         outcomes = self.resolve(
             vulns, decisions, triage, project_id=project_id, run_id=run_id
         )
+        validations = self.validate(outcomes)
         return RunRecord(
             run_id=run_id,
             project_path=self.ctx.project_path,
@@ -400,6 +461,7 @@ class Orchestrator:
             triage=triage,
             decisions=decisions,
             outcomes=outcomes,
+            validations=validations,
         )
 
     def _suffix_issue_title(

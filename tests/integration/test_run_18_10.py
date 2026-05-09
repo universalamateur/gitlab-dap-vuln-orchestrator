@@ -76,7 +76,22 @@ def test_run_18_10_select_to_resolve_end_to_end(mock_session, monkeypatch):
         # GraphQL — distinguish by query content in the body.
         body = kwargs.get("json") or {}
         query = body.get("query", "") or ""
-        if "vulnerability(id:" in query or "Poll" in query:
+        if "VulnState" in query or "resolvedAt" in query:
+            # New post-resolve state re-query — return a stub that says DETECTED
+            # (the test fixture vuln hasn't been "fixed" yet).
+            state_resp = MagicMock(status_code=200)
+            state_resp.headers = {}
+            state_resp.json.return_value = {
+                "data": {
+                    "vulnerability": {
+                        "id": "gid://gitlab/Vulnerability/1",
+                        "state": "DETECTED",
+                        "resolvedAt": None,
+                    }
+                }
+            }
+            return state_resp
+        if "vulnerability(id:" in query and "aiReasoningText" in query:
             return poll_resp
         if "vulnerabilitiesCreateIssue" in query:
             return create_issue_resp
@@ -99,6 +114,9 @@ def test_run_18_10_select_to_resolve_end_to_end(mock_session, monkeypatch):
     assert len(record.outcomes) == 1
     assert record.outcomes[0].kind == ResolutionKind.ISSUE_LINKED
     assert record.outcomes[0].artifact_url == "https://x/issues/7"
+    # Stage 5 VALIDATE: one ISSUE_LINKED outcome → one ValidationResult.
+    assert len(record.validations) == 1
+    assert record.validations[0].auto_resolved is False
 
 
 def test_run_id_format_is_timestamped(mock_session, monkeypatch):

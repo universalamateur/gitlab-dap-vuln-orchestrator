@@ -3,6 +3,16 @@
 One module-level constant per query so they're greppable and pinnable.
 """
 
+VULN_STATE_QUERY = """
+query VulnState($id: VulnerabilityID!) {
+  vulnerability(id: $id) {
+    id
+    state
+    resolvedAt
+  }
+}
+"""
+
 VULN_POLL_QUERY = """
 query Poll($id: VulnerabilityID!) {
   vulnerability(id: $id) {
