@@ -1,0 +1,42 @@
+{
+  "data": {
+    "project": {
+      "id": "gid://gitlab/Project/100",
+      "vulnerabilities": {
+        "pageInfo": { "hasNextPage": true, "endCursor": "eyJpZCI6IjEwMDAifQ==" },
+        "nodes": [
+          {
+            "id": "gid://gitlab/Vulnerability/1",
+            "title": "SQL injection",
+            "severity": "CRITICAL",
+            "state": "DETECTED",
+            "reportType": "SAST",
+            "falsePositive": false,
+            "detectedAt": "2026-05-01T00:00:00Z",
+            "primaryIdentifier": { "externalType": "cwe", "externalId": "89", "name": "CWE-89", "url": null },
+            "identifiers": [{ "externalType": "cwe", "externalId": "89", "name": "CWE-89", "url": null }],
+            "scanner": { "name": "Semgrep", "vendor": "GitLab", "externalId": "semgrep" },
+            "location": { "file": "app/users.rb", "startLine": "42", "endLine": "42" },
+            "issueLinks": { "nodes": [] },
+            "mergeRequestLinks": { "nodes": [] }
+          },
+          {
+            "id": "gid://gitlab/Vulnerability/2",
+            "title": "XSS",
+            "severity": "HIGH",
+            "state": "DETECTED",
+            "reportType": "SAST",
+            "falsePositive": false,
+            "detectedAt": "2026-05-01T00:00:00Z",
+            "primaryIdentifier": { "externalType": "cwe", "externalId": "79", "name": "CWE-79", "url": null },
+            "identifiers": [{ "externalType": "cwe", "externalId": "79", "name": "CWE-79", "url": null }],
+            "scanner": { "name": "Semgrep", "vendor": "GitLab", "externalId": "semgrep" },
+            "location": { "file": "app/views/posts/show.html.erb", "startLine": "10", "endLine": "10" },
+            "issueLinks": { "nodes": [] },
+            "mergeRequestLinks": { "nodes": [] }
+          }
+        ]
+      }
+    }
+  }
+}
