@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from .rate_limit import RateLimit
 from .retry import retry_request
@@ -33,7 +34,7 @@ class GitlabClient:
 
     def _build_session(self) -> requests.Session:
         s = requests.Session()
-        adapter = requests.adapters.HTTPAdapter(pool_connections=10, pool_maxsize=10)
+        adapter = HTTPAdapter(pool_connections=10, pool_maxsize=10)
         s.mount("https://", adapter)
         s.mount("http://", adapter)
         return s
