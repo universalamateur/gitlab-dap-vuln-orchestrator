@@ -1,0 +1,46 @@
+# Local-only working area — never committed.
+# See AGENTS.md "Working with .local/" for what belongs here.
+.local/
+
+# Local agent-context overlay (gitignored). AGENTS.md is the committed counterpart.
+CLAUDE.md
+
+# Override global ignore: the implementation plan is part of the repo, referenced
+# from AGENTS.md §8 and used by every dev session. Forces tracking even if a
+# global ~/.gitignore_global pattern would otherwise exclude it.
+!IMPLEMENTATION-PLAN.md
+
+# Active config and secrets.
+.config.yml
+.env
+*.env.local
+
+# Test run outputs (artifact-only paths).
+runs/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Python.
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.python-version
+
+# IDE / editor.
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Type-check / lint caches.
+.mypy_cache/
+.ruff_cache/
+.pyright/
