@@ -1,0 +1,5 @@
+{
+  "venvPath": ".",
+  "venv": ".venv",
+  "include": ["gitlab_dap_vuln_orchestrator", "tests"]
+}
