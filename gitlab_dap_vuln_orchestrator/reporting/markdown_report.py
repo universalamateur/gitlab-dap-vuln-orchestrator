@@ -1,0 +1,216 @@
+"""Markdown renderer — AppSec read surface. Sanitized excerpts only.
+
+See SPEC.md §3.5 for the layout and §3.6 for the trust boundary.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from typing import TYPE_CHECKING
+
+from ..domain import Classification, PartitionAction, ResolutionKind
+from ..domain.sanitize import sanitize_for_markdown
+
+if TYPE_CHECKING:
+    from ..orchestrator import RunRecord
+
+
+_REASONING_EXCERPT_LEN = 500
+_TABLE_CELL_LEN = 200
+
+
+def _classification_label(c: Classification | None) -> str:
+    return c.value if c is not None else "—"
+
+
+def _action_label(a: PartitionAction) -> str:
+    return {
+        PartitionAction.DISMISS_AS_FP: "Auto-dismissed (FP)",
+        PartitionAction.CREATE_ISSUE: "Issue created",
+        PartitionAction.TRIGGER_RESOLVE: "Trigger resolve (V2)",
+        PartitionAction.HUMAN_REVIEW: "Human review",
+    }[a]
+
+
+def _kind_label(k: ResolutionKind) -> str:
+    return {
+        ResolutionKind.DISMISSED: "Dismissed",
+        ResolutionKind.ISSUE_LINKED: "Issue created",
+        ResolutionKind.MR_CREATED: "MR created",
+        ResolutionKind.HUMAN_DEFERRED: "Human review",
+    }[k]
+
+
+def render_markdown(record: RunRecord) -> str:
+    """Render a RunRecord to a Markdown string.
+
+    The string carries SANITIZED + LENGTH-CAPPED content only. Full reasoning
+    texts and untrusted fields live in run-report.json (compliance-owned).
+    """
+    lines: list[str] = []
+    lines.append(f"# Orchestrator run {record.run_id}")
+    lines.append("")
+    project_safe = sanitize_for_markdown(record.project_path, max_len=_TABLE_CELL_LEN)
+    lines.append(f"- **Project:** {project_safe}")
+    lines.append(
+        f"- **GitLab version:** {record.version.major}.{record.version.minor}."
+        f"{record.version.patch} ({record.version.deployment.value})"
+    )
+    # TODO(v0.2): record start_at / finish_at on RunRecord and add Duration line here.
+    lines.append("")
+
+    lines.extend(_render_counts(record))
+    lines.append("")
+    lines.extend(_render_per_vuln_outcomes(record))
+    lines.append("")
+    lines.extend(_render_issues_created(record))
+    lines.append("")
+    lines.extend(_render_reasoning_excerpts(record))
+    lines.append("")
+    lines.extend(_render_validation(record))
+    lines.append("")
+    lines.extend(_render_errors(record))
+    return "\n".join(lines) + "\n"
+
+
+def _render_counts(record: RunRecord) -> list[str]:
+    counts_by_kind = Counter(o.kind for o in record.outcomes)
+    auto_dismiss_label = "Auto-dismissed (FP)"
+    if record.outcomes:
+        # Annotate when never-mode is the operative reason for 0.
+        # (We don't have direct visibility here — we infer from decisions.)
+        action_counts = Counter(d.action for d in record.decisions)
+        suffix = (
+            " (auto_dismiss=never)"
+            if counts_by_kind.get(ResolutionKind.DISMISSED, 0) == 0
+            and action_counts.get(PartitionAction.HUMAN_REVIEW, 0) > 0
+            else ""
+        )
+        auto_dismiss_label = f"Auto-dismissed (FP){suffix}"
+    selected = len(record.vulns)
+    triaged = len(record.triage)
+    dismissed = counts_by_kind.get(ResolutionKind.DISMISSED, 0)
+    issues = counts_by_kind.get(ResolutionKind.ISSUE_LINKED, 0)
+    mrs = counts_by_kind.get(ResolutionKind.MR_CREATED, 0)
+    human = counts_by_kind.get(ResolutionKind.HUMAN_DEFERRED, 0)
+    errored = sum(1 for o in record.outcomes if o.error)
+    header = (
+        "| Selected | Triaged | "
+        + auto_dismiss_label
+        + " | Issues created (TP) | MRs created (V2) | Deferred to human | Errored |"
+    )
+    return [
+        "## Counts",
+        header,
+        "|---|---|---|---|---|---|---|",
+        f"| {selected} | {triaged} | {dismissed} | {issues} | {mrs} | {human} | {errored} |",
+    ]
+
+
+def _render_per_vuln_outcomes(record: RunRecord) -> list[str]:
+    decisions_by_gid = {d.vuln_gid: d for d in record.decisions}
+    outcomes_by_gid = {o.vuln_gid: o for o in record.outcomes}
+    triage_by_gid = {t.vuln_gid: t for t in record.triage}
+    if not record.vulns:
+        return ["## Per-vuln outcomes", "", "(no vulns selected this run)"]
+    rows: list[str] = [
+        "## Per-vuln outcomes",
+        "| # | Severity | CWE | Vuln | Classification | Action | Artifact |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for i, v in enumerate(record.vulns, start=1):
+        d = decisions_by_gid.get(v.gid)
+        o = outcomes_by_gid.get(v.gid)
+        t = triage_by_gid.get(v.gid)
+        cls_label = _classification_label(t.classification if t else None)
+        action_label = _action_label(d.action) if d else "—"
+        artifact = (o.artifact_url if (o and o.artifact_url) else "—") if o else "—"
+        rows.append(
+            f"| {i} "
+            f"| {sanitize_for_markdown(v.severity, max_len=_TABLE_CELL_LEN)} "
+            f"| {sanitize_for_markdown(v.primary_cwe or '—', max_len=_TABLE_CELL_LEN)} "
+            f"| {sanitize_for_markdown(v.gid, max_len=_TABLE_CELL_LEN)} "
+            f"| {cls_label} "
+            f"| {action_label} "
+            f"| {sanitize_for_markdown(artifact, max_len=_TABLE_CELL_LEN)} |"
+        )
+    return rows
+
+
+def _render_issues_created(record: RunRecord) -> list[str]:
+    # Group ISSUE_LINKED outcomes by file (via decisions.batch_key).
+    decisions_by_gid = {d.vuln_gid: d for d in record.decisions}
+    by_file: dict[str, list[str]] = {}
+    issue_url_by_file: dict[str, str | None] = {}
+    for o in record.outcomes:
+        if o.kind != ResolutionKind.ISSUE_LINKED:
+            continue
+        d = decisions_by_gid.get(o.vuln_gid)
+        if d is None:
+            continue
+        f = d.batch_key or "__unspecified__"
+        by_file.setdefault(f, []).append(o.vuln_gid)
+        # Same URL across the chunk; record the first non-None.
+        if f not in issue_url_by_file:
+            issue_url_by_file[f] = o.artifact_url
+    if not by_file:
+        return ["## Issues created (file-grouped)", "", "(none)"]
+    rows = ["## Issues created (file-grouped)", ""]
+    for f, gids in by_file.items():
+        url = issue_url_by_file.get(f) or "—"
+        f_safe = sanitize_for_markdown(f, max_len=_TABLE_CELL_LEN)
+        url_safe = sanitize_for_markdown(url, max_len=_TABLE_CELL_LEN)
+        rows.append(f"- `{f_safe}` → {url_safe} ({len(gids)} vulns)")
+    return rows
+
+
+def _render_reasoning_excerpts(record: RunRecord) -> list[str]:
+    if not record.triage:
+        return ["## FP-reasoning excerpts (sanitized)", "", "(none)"]
+    rows = [
+        "## FP-reasoning excerpts (sanitized)",
+        "",
+        "> Per vuln, the first 500 chars of FP reasoning (length-capped + Markdown-escaped).",
+        "> Full text is preserved in run-report.json (see SPEC §3.6).",
+        "",
+    ]
+    for t in record.triage:
+        excerpt = sanitize_for_markdown(t.reasoning_text, max_len=_REASONING_EXCERPT_LEN)
+        if not excerpt:
+            excerpt = "(no reasoning text returned)"
+        gid_safe = sanitize_for_markdown(t.vuln_gid, max_len=_TABLE_CELL_LEN)
+        rows.append(f"- **{gid_safe}**: {excerpt}")
+    return rows
+
+
+def _render_validation(record: RunRecord) -> list[str]:
+    if not record.validations:
+        return [
+            "## Validation",
+            "",
+            "(no validation records this run — typical for first-run on a new vuln pool)",
+        ]
+    rows = [
+        "## Validation",
+        "| Vuln | Post-state | Auto-resolved? | Notes |",
+        "|---|---|---|---|",
+    ]
+    for v in record.validations:
+        rows.append(
+            f"| {sanitize_for_markdown(v.vuln_gid, max_len=_TABLE_CELL_LEN)} "
+            f"| {sanitize_for_markdown(v.post_state, max_len=_TABLE_CELL_LEN)} "
+            f"| {'Yes' if v.auto_resolved else 'No'} "
+            f"| {sanitize_for_markdown(v.notes, max_len=_TABLE_CELL_LEN)} |"
+        )
+    return rows
+
+
+def _render_errors(record: RunRecord) -> list[str]:
+    errored = [o for o in record.outcomes if o.error]
+    if not errored:
+        return ["## Errors", "", "(none)"]
+    rows = ["## Errors", ""]
+    for o in errored:
+        gid_safe = sanitize_for_markdown(o.vuln_gid, max_len=_TABLE_CELL_LEN)
+        err_safe = sanitize_for_markdown(o.error or "", max_len=_TABLE_CELL_LEN)
+        rows.append(f"- {gid_safe}: {err_safe}")
+    return rows
