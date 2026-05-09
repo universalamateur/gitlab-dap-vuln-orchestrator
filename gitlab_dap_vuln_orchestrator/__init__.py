@@ -1,0 +1,6 @@
+"""External orchestrator for GitLab Duo Agent Platform vulnerability flows.
+
+See SPEC.md for the canonical design.
+"""
+
+__version__ = "0.1.0"
