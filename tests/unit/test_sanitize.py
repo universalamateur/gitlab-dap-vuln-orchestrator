@@ -67,3 +67,44 @@ def test_sanitize_title_strips_backticks():
 def test_sanitize_title_caps_at_200_default():
     out = sanitize_title("x" * 500, max_len=200)
     assert len(out) <= 200 + 3
+
+
+def test_appsec_h1_nested_bracket_link_does_not_leak_javascript_uri():
+    """AppSec High #1: [a[b](x)](javascript:alert) must not leak the outer URL."""
+    out = sanitize_for_markdown("[a[b](x)](javascript:alert)", max_len=200)
+    assert "javascript" not in out.lower()
+    assert "](javascript" not in out
+    assert "[" not in out  # all link syntax dissolved
+
+
+def test_appsec_h2_nested_image_link_does_not_leak_evil_image():
+    """AppSec High #2: [![evil](data:foo)](javascript:alert) must not leak ![](javascript:...)."""
+    out = sanitize_for_markdown("[![evil](data:foo)](javascript:alert)", max_len=200)
+    assert "![" not in out
+    assert "javascript" not in out.lower()
+    assert "data:" not in out.lower()
+    # Text content "evil" is the legitimate label survival.
+    assert "evil" in out
+
+
+def test_appsec_h3_reference_style_link_definition_is_stripped():
+    """AppSec High #3: [click][1] + [1]: javascript:... must not survive."""
+    out = sanitize_for_markdown("[click][1]\n\n[1]: javascript:alert(1)", max_len=200)
+    assert "javascript" not in out.lower()
+    assert "[1]" not in out
+    assert "[click]" not in out
+    # Text content survives.
+    assert "click" in out
+
+
+def test_appsec_dangerous_scheme_backstop_strips_inline_javascript():
+    """Defense-in-depth: a bare 'javascript:' token (no link syntax) is stripped."""
+    out = sanitize_for_markdown("see javascript:alert(1) here", max_len=200)
+    assert "javascript:" not in out
+
+
+def test_sanitize_title_inherits_link_bypass_fixes():
+    """sanitize_title must apply the same link-stripping as sanitize_for_markdown."""
+    out = sanitize_title("[a[b](x)](javascript:alert)", max_len=200)
+    assert "javascript" not in out.lower()
+    assert "[" not in out

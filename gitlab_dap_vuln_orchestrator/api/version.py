@@ -4,10 +4,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
-if TYPE_CHECKING:
-    import requests
+import requests
 
 
 class Deployment(str, Enum):
@@ -56,18 +55,36 @@ def parse_version_string(raw: str) -> GitlabVersion:
 
 
 def classify_deployment(host: str) -> Deployment:
-    """Hostname-pattern classification."""
-    if host.startswith("https://gitlab.com") or host == "gitlab.com":
+    """Hostname-pattern classification.
+
+    Exact-host match: only ``gitlab.com`` (with or without explicit scheme/port)
+    is GITLAB_COM. Suffix match on ``.gitlab-dedicated.com`` is DEDICATED.
+    Anything else is SELF_MANAGED.
+    """
+    parsed = urlparse(host if "://" in host else f"https://{host}")
+    netloc = parsed.netloc.lower().split(":", 1)[0]  # strip port
+    if netloc == "gitlab.com":
         return Deployment.GITLAB_COM
-    if ".gitlab-dedicated.com" in host:
+    if netloc.endswith(".gitlab-dedicated.com"):
         return Deployment.DEDICATED
     return Deployment.SELF_MANAGED
 
 
 def detect(session: requests.Session, host: str) -> GitlabVersion:
-    """Hit GET /api/v4/version and combine with deployment classification."""
-    resp = session.get(f"{host.rstrip('/')}/api/v4/version", timeout=30)
-    resp.raise_for_status()
+    """Hit GET /api/v4/version and combine with deployment classification.
+
+    Routes through retry_request so a 401/403 raises AuthError (exit 3) and
+    a connection failure raises ConnectivityError (exit 4) — consistent with
+    every other HTTP path in this package.
+    """
+    from .retry import retry_request  # local import avoids circular at module load
+
+    def call() -> requests.Response:
+        return session.get(f"{host.rstrip('/')}/api/v4/version", timeout=30)
+
+    resp = retry_request(call)
+    if resp.status_code != 200:
+        raise RuntimeError(f"Version probe failed: HTTP {resp.status_code}")
     body = resp.json()
     parsed = parse_version_string(body["version"])
     deployment = classify_deployment(host)

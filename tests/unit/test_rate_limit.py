@@ -54,3 +54,12 @@ def test_observe_retry_after_takes_priority():
     rl = RateLimit()
     rl.observe(_resp(remaining="0", reset="0", retry_after="3"))
     assert rl.retry_after_seconds == 3
+
+
+def test_maybe_sleep_fires_and_clears_retry_after():
+    """Peer-Dev Minor #3: maybe_sleep honors retry_after_seconds and resets it."""
+    rl = RateLimit(remaining=2000, reset_at=0, retry_after_seconds=5)
+    with patch("gitlab_dap_vuln_orchestrator.api.rate_limit.time.sleep") as sleep:
+        rl.maybe_sleep()
+    sleep.assert_called_once_with(5)
+    assert rl.retry_after_seconds == 0

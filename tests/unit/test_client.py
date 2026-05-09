@@ -68,3 +68,19 @@ def test_client_rest_post_observes_rate_limit_headers(mock_session):
     c = GitlabClient(host="https://gitlab.com", token="t", session=mock_session)
     c.rest_post("/api/v4/foo", json={})
     assert c.rate_limit.remaining == 77
+
+
+def test_client_rejects_plain_http_host(mock_session):
+    """AppSec Low #5: PAT must never travel over plaintext."""
+    with pytest.raises(ValueError, match="TLS required"):
+        GitlabClient(host="http://gitlab.example.com", token="t", session=mock_session)
+
+
+def test_client_graphql_raises_runtime_error_on_non_200(mock_session):
+    """Peer-Dev Minor #5: when retry_request exhausts and returns 503, graphql() must raise."""
+    resp = _resp(503)
+    resp.text = "service unavailable"
+    mock_session.post.return_value = resp
+    c = GitlabClient(host="https://gitlab.com", token="t", session=mock_session)
+    with pytest.raises(RuntimeError, match="GraphQL HTTP 503"):
+        c.graphql("q", {})

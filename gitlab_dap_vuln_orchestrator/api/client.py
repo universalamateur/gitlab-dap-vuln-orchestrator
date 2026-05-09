@@ -26,6 +26,11 @@ class GitlabClient:
         session: requests.Session | None = None,
         timeout: int = 30,
     ) -> None:
+        if not host.startswith("https://"):
+            raise ValueError(
+                "TLS required: GitlabClient host must use https:// scheme. "
+                f"Got: {host!r}"
+            )
         self.host = host.rstrip("/")
         self._token = token
         self._timeout = timeout
@@ -36,7 +41,6 @@ class GitlabClient:
         s = requests.Session()
         adapter = HTTPAdapter(pool_connections=10, pool_maxsize=10)
         s.mount("https://", adapter)
-        s.mount("http://", adapter)
         return s
 
     def _headers(self) -> dict[str, str]:
