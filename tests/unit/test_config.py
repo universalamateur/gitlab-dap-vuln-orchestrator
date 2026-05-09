@@ -1,0 +1,184 @@
+"""Unit tests for the layered config loader + token-leak guard."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from gitlab_dap_vuln_orchestrator.config import load_config
+
+
+def _write_yaml(tmp_path: Path, name: str, body: str) -> Path:
+    path = tmp_path / name
+    path.write_text(body)
+    return path
+
+
+def test_default_config_when_no_file_found(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GITLAB_DAP_ORCHESTRATOR_CONFIG", raising=False)
+    monkeypatch.delenv("CI_PROJECT_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))  # avoid picking up real ~/.config
+    cfg = load_config()
+    assert cfg.gitlab_host == "https://gitlab.com"
+    assert cfg.auto_dismiss == "never"
+    assert cfg.max_vulns == 100
+
+
+def test_explicit_path_wins(tmp_path, monkeypatch):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "explicit.yml",
+        "gitlab:\n  host: https://explicit.example.com\n  project: g/explicit\n",
+    )
+    monkeypatch.chdir(tmp_path)
+    cfg = load_config(str(cfg_path))
+    assert cfg.gitlab_host == "https://explicit.example.com"
+    assert cfg.project == "g/explicit"
+
+
+def test_env_var_used_when_no_explicit_path(tmp_path, monkeypatch):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "from_env.yml",
+        "gitlab:\n  host: https://env.example.com\n",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITLAB_DAP_ORCHESTRATOR_CONFIG", str(cfg_path))
+    cfg = load_config()
+    assert cfg.gitlab_host == "https://env.example.com"
+
+
+def test_token_value_in_yaml_exits_5(tmp_path, monkeypatch):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "leaked.yml",
+        "gitlab:\n  host: https://x\n  random: glpat-AAAAAAAAAAAAAAAAAAAAAAAA\n",
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
+
+
+def test_token_key_named_token_exits_5(tmp_path):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "named_token.yml",
+        "gitlab:\n  host: https://x\n  token: \"any value\"\n",
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
+
+
+def test_token_key_named_pat_exits_5(tmp_path):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "named_pat.yml",
+        "gitlab:\n  host: https://x\n  pat: \"any value\"\n",
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
+
+
+def test_token_key_named_private_token_in_nested_dict_exits_5(tmp_path):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "nested_pat.yml",
+        "operational:\n  log_level: INFO\n  private_token: hidden\n",
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
+
+
+def test_token_key_named_gl_pat_in_list_value_is_inert(tmp_path):
+    """Token-shape regex is on string VALUES, not list element names; key check is on dict keys.
+
+    A list with a benign string is fine. This guards against false positives.
+    """
+    cfg_path = _write_yaml(
+        tmp_path,
+        "ok.yml",
+        "selection:\n  severity:\n    - critical\n    - high\n  report_types:\n    - sast\n",
+    )
+    cfg = load_config(str(cfg_path))
+    assert cfg.severity == ["critical", "high"]
+
+
+def test_yaml_overrides_defaults_for_all_sections(tmp_path):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "full.yml",
+        """
+gitlab:
+  host: https://example.com
+  project: g/p
+selection:
+  severity: [high]
+  report_types: [sast]
+  max_vulns: 50
+triage:
+  flow_definition: sast_fp_detection/v1
+  poll_timeout_seconds: 60
+  max_concurrent_flows: 5
+  agent_privileges_set: minimal
+partition:
+  auto_dismiss: conservative
+  confidence_markers:
+    - "test marker"
+resolve:
+  issue_grouping: file
+  default_reviewers: ["@a", "@b"]
+validate:
+  enabled: false
+  pipeline_timeout_minutes: 15
+  expect_vmp_auto_resolve: false
+reporting:
+  output_dir: out
+  formats: [json]
+  report_to_issue: 42
+operational:
+  http_timeout_seconds: 60
+  max_failures: 1
+  retry_attempts: 5
+  log_level: DEBUG
+""".strip(),
+    )
+    cfg = load_config(str(cfg_path))
+    assert cfg.gitlab_host == "https://example.com"
+    assert cfg.project == "g/p"
+    assert cfg.severity == ["high"]
+    assert cfg.max_vulns == 50
+    assert cfg.poll_timeout_seconds == 60
+    assert cfg.max_concurrent_flows == 5
+    assert cfg.agent_privileges_set == "minimal"
+    assert cfg.auto_dismiss == "conservative"
+    assert cfg.confidence_markers == ["test marker"]
+    assert cfg.default_reviewers == ["@a", "@b"]
+    assert cfg.validate_enabled is False
+    assert cfg.report_to_issue == 42
+    assert cfg.log_level == "DEBUG"
+
+
+def test_unknown_keys_ignored_for_forward_compat(tmp_path):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "fwd.yml",
+        "future_section:\n  knob: value\n  other: 3\n",
+    )
+    cfg = load_config(str(cfg_path))
+    # Should fall through to defaults; no exception.
+    assert cfg.gitlab_host == "https://gitlab.com"
+
+
+def test_uppercase_token_key_caught(tmp_path):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "upper.yml",
+        "gitlab:\n  Token: hidden\n",
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
