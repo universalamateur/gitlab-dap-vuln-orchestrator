@@ -26,6 +26,12 @@ def test_parse_version_string(raw, major, minor, patch):
     assert (v.major, v.minor, v.patch) == (major, minor, patch)
 
 
+@pytest.mark.parametrize("raw", ["", "not-a-version", "v18", "18", "18.10"])
+def test_parse_version_string_raises_on_unparseable(raw):
+    with pytest.raises(ValueError, match="Cannot parse version"):
+        parse_version_string(raw)
+
+
 @pytest.mark.parametrize(
     "host,expected",
     [

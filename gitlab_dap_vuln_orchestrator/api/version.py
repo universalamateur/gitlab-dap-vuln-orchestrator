@@ -37,8 +37,9 @@ _VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 def parse_version_string(raw: str) -> GitlabVersion:
     """Extract major/minor/patch from a /api/v4/version 'version' string.
 
-    Returns a GitlabVersion with deployment=SELF_MANAGED and capabilities=False;
-    use detect() for the full value.
+    Returns a GitlabVersion with deployment=SELF_MANAGED and capabilities
+    derived from the version number alone. Use detect() for the authoritative
+    value that also incorporates hostname classification.
     """
     m = _VERSION_RE.match(raw)
     if not m:
@@ -70,14 +71,11 @@ def detect(session: requests.Session, host: str) -> GitlabVersion:
     body = resp.json()
     parsed = parse_version_string(body["version"])
     deployment = classify_deployment(host)
-    capabilities = Capabilities(
-        supports_aiaction_resolve=(parsed.major, parsed.minor) >= (18, 11),
-    )
     return GitlabVersion(
         major=parsed.major,
         minor=parsed.minor,
         patch=parsed.patch,
         raw=parsed.raw,
         deployment=deployment,
-        capabilities=capabilities,
+        capabilities=parsed.capabilities,
     )
