@@ -1,8 +1,10 @@
 """Orchestrator: 6-stage pipeline. Stages added incrementally; M2 covers 1-4."""
 from __future__ import annotations
 
+import datetime
 import logging
 import re
+import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -41,6 +43,32 @@ class ResolutionOutcome:
     kind: ResolutionKind
     artifact_url: str | None
     error: str | None = None
+
+
+@dataclass
+class RunRecord:
+    """Aggregate output of a single Orchestrator.run() invocation.
+
+    Stage 5 fills `validations` (M3); Stage 6 renders this to JSON + Markdown.
+    """
+
+    run_id: str
+    project_path: str
+    version: GitlabVersion
+    vulns: list[Vulnerability]
+    triage: list[TriageResult]
+    decisions: list[PartitionDecision]
+    outcomes: list[ResolutionOutcome]
+    validations: list = field(default_factory=list)  # filled in M3 by ValidationResult
+
+
+def _make_run_id() -> str:
+    """Stable run-id format: <UTC timestamp>-<6 hex>.
+
+    Used in dismiss comments + run-report directory + audit cross-referencing.
+    """
+    now = datetime.datetime.now(datetime.UTC)
+    return now.strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
 
 
 _VULN_POLL_QUERY = """
@@ -325,6 +353,36 @@ class Orchestrator:
                 )
 
         return outcomes
+
+    # ------------------------------------------------------------------
+    # Stage 1-4 — run() pipeline
+    # ------------------------------------------------------------------
+
+    def run(self) -> RunRecord:
+        """End-to-end pipeline. M2 covers Stages 1-4; M3 will add 5-6.
+
+        Resolves project_id internally via resolve_project_id() (Errata E3),
+        so callers only need to construct OrchestratorContext with project_path.
+        """
+        run_id = _make_run_id()
+        vulns = self.select()
+        # resolve_project_id() returns the cached value if select() populated it,
+        # else falls back to a REST GET /api/v4/projects/<encoded path>.
+        project_id = self.resolve_project_id()
+        triage = self.triage(vulns, project_id=project_id)
+        decisions = self.partition(vulns, triage)
+        outcomes = self.resolve(
+            vulns, decisions, triage, project_id=project_id, run_id=run_id
+        )
+        return RunRecord(
+            run_id=run_id,
+            project_path=self.ctx.project_path,
+            version=self.ctx.version,
+            vulns=vulns,
+            triage=triage,
+            decisions=decisions,
+            outcomes=outcomes,
+        )
 
     def _suffix_issue_title(
         self,
