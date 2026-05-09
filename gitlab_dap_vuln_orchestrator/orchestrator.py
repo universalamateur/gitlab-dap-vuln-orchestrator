@@ -3,17 +3,41 @@ from __future__ import annotations
 
 import logging
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from .api.client import GitlabClient
 from .api.queries import VULNERABILITIES_QUERY
 from .api.version import GitlabVersion
+from .api.workflows import WorkflowTrigger
+from .domain import Classification
 from .domain.vulnerability import Vulnerability
 
 LOG = logging.getLogger(__name__)
 
 _PROJECT_GID_RE = re.compile(r"^gid://gitlab/Project/(\d+)$")
+
+
+@dataclass(frozen=True)
+class TriageResult:
+    vuln_gid: str
+    classification: Classification | None  # None until parsed in Stage 3
+    reasoning_text: str
+    ai_session_url: str
+    latency_seconds: float
+
+
+_VULN_POLL_QUERY = """
+query Poll($id: VulnerabilityID!) {
+  vulnerability(id: $id) {
+    id
+    falsePositive
+    aiReasoningText
+  }
+}
+"""
 
 
 @dataclass
@@ -119,3 +143,47 @@ class Orchestrator:
                 break
             cursor = page_info.get("endCursor")
         return out
+
+    # ------------------------------------------------------------------
+    # Stage 2 — TRIAGE
+    # ------------------------------------------------------------------
+
+    def triage(
+        self, vulns: list[Vulnerability], *, project_id: int
+    ) -> list[TriageResult]:
+        """Stage 2: TRIAGE.
+
+        Per-vuln DAP trigger + poll, parallelized via ThreadPoolExecutor capped
+        at ctx.dap_concurrency (default 3). Per SPEC §5, each trigger costs
+        1 credit and runs 30-120s.
+        """
+        trig = WorkflowTrigger(client=self.ctx.client, agent_privileges_set="standard")
+
+        def _one(v: Vulnerability) -> TriageResult:
+            t0 = time.time()
+            session = trig.trigger_sast_fp(v.gid, project_id=project_id)
+            session_url = session.get("session_url", "")
+            # Poll the vuln record for reasoning text. v0.1: simple loop.
+            # v0.2 will add backoff per V0.2-PUNCHLIST item #7.
+            reasoning = ""
+            for _ in range(int(self.ctx.poll_timeout_seconds / 5)):
+                time.sleep(5)
+                data = self.ctx.client.graphql(_VULN_POLL_QUERY, {"id": v.gid})
+                vrec = (data or {}).get("vulnerability") or {}
+                reasoning = vrec.get("aiReasoningText") or ""
+                if reasoning:
+                    break
+            return TriageResult(
+                vuln_gid=v.gid,
+                classification=None,
+                reasoning_text=reasoning,
+                ai_session_url=session_url,
+                latency_seconds=time.time() - t0,
+            )
+
+        results: list[TriageResult] = []
+        with ThreadPoolExecutor(max_workers=self.ctx.dap_concurrency) as pool:
+            futures = {pool.submit(_one, v): v for v in vulns}
+            for fut in as_completed(futures):
+                results.append(fut.result())
+        return results
