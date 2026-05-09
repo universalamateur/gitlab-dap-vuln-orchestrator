@@ -9,15 +9,21 @@ from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from .api.client import GitlabClient
+from .api.mutations import CREATE_ISSUE_FROM_VULNS, DISMISS_VULNS_BULK
 from .api.queries import VULNERABILITIES_QUERY
 from .api.version import GitlabVersion
 from .api.workflows import WorkflowTrigger
-from .domain import Classification
+from .domain import Classification, PartitionAction, ResolutionKind
+from .domain.confidence import DEFAULT_MARKERS, parse_reasoning
+from .domain.sanitize import sanitize_for_markdown
+from .domain.triage import PartitionDecision
+from .domain.triage import partition as partition_one
 from .domain.vulnerability import Vulnerability
 
 LOG = logging.getLogger(__name__)
 
 _PROJECT_GID_RE = re.compile(r"^gid://gitlab/Project/(\d+)$")
+_BULK_LIMIT = 100
 
 
 @dataclass(frozen=True)
@@ -27,6 +33,14 @@ class TriageResult:
     reasoning_text: str
     ai_session_url: str
     latency_seconds: float
+
+
+@dataclass(frozen=True)
+class ResolutionOutcome:
+    vuln_gid: str
+    kind: ResolutionKind
+    artifact_url: str | None
+    error: str | None = None
 
 
 _VULN_POLL_QUERY = """
@@ -187,3 +201,159 @@ class Orchestrator:
             for fut in as_completed(futures):
                 results.append(fut.result())
         return results
+
+    # ------------------------------------------------------------------
+    # Stage 3 — PARTITION
+    # ------------------------------------------------------------------
+
+    def partition(
+        self,
+        vulns: list[Vulnerability],
+        triage_results: list[TriageResult],
+    ) -> list[PartitionDecision]:
+        """Stage 3: PARTITION (pure)."""
+        by_gid = {v.gid: v for v in vulns}
+        decisions: list[PartitionDecision] = []
+        for tr in triage_results:
+            v = by_gid.get(tr.vuln_gid)
+            if v is None:
+                continue
+            conf = parse_reasoning(
+                tr.reasoning_text,
+                false_positive_flag=v.false_positive_flag,
+                markers=DEFAULT_MARKERS,
+            )
+            decisions.append(
+                partition_one(
+                    v,
+                    conf,
+                    mode=self.ctx.auto_dismiss_mode,
+                    supports_v2=self.ctx.version.capabilities.supports_aiaction_resolve,
+                )
+            )
+        return decisions
+
+    # ------------------------------------------------------------------
+    # Stage 4 — RESOLVE (V1 path)
+    # ------------------------------------------------------------------
+
+    def resolve(
+        self,
+        vulns: list[Vulnerability],
+        decisions: list[PartitionDecision],
+        triage_results: list[TriageResult],
+        *,
+        project_id: int,
+        run_id: str,
+    ) -> list[ResolutionOutcome]:
+        """Stage 4: RESOLVE (V1 path).
+
+        Errata E4: dismiss comment is "Triaged by gitlab-dap-vuln-orchestrator
+        <run_id>: <sanitized 2000-char FP-reasoning excerpt>". One comment per
+        chunk; the excerpt comes from the FIRST FP-classified vuln in the chunk
+        (caller-side simplification — full per-vuln reasoning lives in the JSON
+        run-report).
+
+        Errata E5: when a file group splits into k chunks (k > 1), each created
+        issue is post-renamed to suffix `(i of k)` via REST PUT.
+
+        Errata E9: do NOT author an issue body. vulnerabilitiesCreateIssue does
+        not accept body input; GitLab auto-generates one from the linked vulns.
+        """
+        outcomes: list[ResolutionOutcome] = []
+        reasoning_by_gid = {tr.vuln_gid: tr.reasoning_text for tr in triage_results}
+
+        # Group decisions by action + batch_key (file).
+        dismiss_ids = [d.vuln_gid for d in decisions if d.action == PartitionAction.DISMISS_AS_FP]
+        issue_buckets: dict[str, list[str]] = {}
+        for d in decisions:
+            if d.action == PartitionAction.CREATE_ISSUE:
+                issue_buckets.setdefault(d.batch_key or "__unspecified__", []).append(d.vuln_gid)
+
+        # Bulk dismiss (errata E4).
+        for chunk in _chunked(dismiss_ids, _BULK_LIMIT):
+            # Pick the first vuln's reasoning text as the excerpt for this chunk.
+            excerpt_raw = reasoning_by_gid.get(chunk[0], "") if chunk else ""
+            excerpt = sanitize_for_markdown(excerpt_raw, max_len=2000)
+            comment = f"Triaged by gitlab-dap-vuln-orchestrator {run_id}: {excerpt}"
+            data = self.ctx.client.graphql(
+                DISMISS_VULNS_BULK,
+                {"ids": chunk, "reason": "FALSE_POSITIVE", "comment": comment},
+            )
+            errs = ((data or {}).get("vulnerabilitiesDismiss") or {}).get("errors") or []
+            err_msg = "; ".join(errs) or None
+            for gid in chunk:
+                outcomes.append(
+                    ResolutionOutcome(gid, ResolutionKind.DISMISSED, None, err_msg)
+                )
+
+        # File-grouped issue creation (errata E5 + E9).
+        gql_project_id = f"gid://gitlab/Project/{project_id}"
+        for _file, ids in issue_buckets.items():
+            chunks = list(_chunked(ids, _BULK_LIMIT))
+            n = len(chunks)
+            for i, chunk in enumerate(chunks, start=1):
+                data = self.ctx.client.graphql(
+                    CREATE_ISSUE_FROM_VULNS,
+                    {"projectId": gql_project_id, "ids": chunk},
+                )
+                payload = (data or {}).get("vulnerabilitiesCreateIssue") or {}
+                issue = payload.get("issue") or {}
+                url = issue.get("webUrl")
+                errs = payload.get("errors") or []
+                err_msg = "; ".join(errs) or None
+
+                # E5: post-rename when a file split into multiple chunks.
+                if n > 1 and issue.get("iid") and not err_msg:
+                    self._suffix_issue_title(
+                        project_id=project_id,
+                        issue_iid=int(issue["iid"]),
+                        original_title=issue.get("title") or "",
+                        suffix=f"({i} of {n})",
+                    )
+
+                for gid in chunk:
+                    outcomes.append(
+                        ResolutionOutcome(gid, ResolutionKind.ISSUE_LINKED, url, err_msg)
+                    )
+
+        # HUMAN_REVIEW gets recorded.
+        for d in decisions:
+            if d.action == PartitionAction.HUMAN_REVIEW:
+                outcomes.append(
+                    ResolutionOutcome(d.vuln_gid, ResolutionKind.HUMAN_DEFERRED, None)
+                )
+
+        return outcomes
+
+    def _suffix_issue_title(
+        self,
+        *,
+        project_id: int,
+        issue_iid: int,
+        original_title: str,
+        suffix: str,
+    ) -> None:
+        """E5: append `(k of N)` suffix to a chunked issue title via REST.
+
+        vulnerabilitiesCreateIssue does not let us set the title at create
+        time. We post-rename via PUT /projects/:id/issues/:iid. Failures here
+        are logged but not fatal — the issue is still created.
+        """
+        path = f"/api/v4/projects/{project_id}/issues/{issue_iid}"
+        new_title = f"{original_title} {suffix}".strip()
+        try:
+            resp = self.ctx.client.rest_put(path, json={"title": new_title})
+        except Exception as exc:
+            LOG.warning("Issue title suffix failed for !%d: %s", issue_iid, exc)
+            return
+        if resp.status_code >= 400:
+            LOG.warning(
+                "Issue title suffix HTTP %d for !%d", resp.status_code, issue_iid
+            )
+
+
+def _chunked(seq: list, n: int):
+    """Yield successive ``n``-sized chunks from ``seq``."""
+    for i in range(0, len(seq), n):
+        yield seq[i : i + n]

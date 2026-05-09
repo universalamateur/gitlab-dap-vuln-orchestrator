@@ -84,3 +84,15 @@ def test_client_graphql_raises_runtime_error_on_non_200(mock_session):
     c = GitlabClient(host="https://gitlab.com", token="t", session=mock_session)
     with pytest.raises(RuntimeError, match="GraphQL HTTP 503"):
         c.graphql("q", {})
+
+
+def test_client_rest_put_sends_pat_and_json(mock_session):
+    """rest_put — used by Stage 4 issue title renames (E5)."""
+    mock_session.put.return_value = _resp(200, {"id": 7})
+    c = GitlabClient(host="https://gitlab.com", token="glpat-XXX", session=mock_session)
+    resp = c.rest_put("/api/v4/projects/42/issues/7", json={"title": "x (1 of 2)"})
+    assert resp.status_code == 200
+    call = mock_session.put.call_args
+    assert call.args[0] == "https://gitlab.com/api/v4/projects/42/issues/7"
+    assert call.kwargs["headers"]["PRIVATE-TOKEN"] == "glpat-XXX"
+    assert call.kwargs["json"] == {"title": "x (1 of 2)"}

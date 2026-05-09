@@ -9,9 +9,12 @@ from .confidence import Confidence
 
 
 class _VulnLike(Protocol):
-    gid: str
-    location_file: str
-    primary_cwe: str | None
+    @property
+    def gid(self) -> str: ...
+    @property
+    def location_file(self) -> str: ...
+    @property
+    def primary_cwe(self) -> str | None: ...
 
 
 @dataclass(frozen=True)

@@ -104,3 +104,20 @@ class GitlabClient:
         resp = retry_request(call)
         self.rate_limit.observe(resp)
         return resp
+
+    def rest_put(self, path: str, *, json: dict) -> requests.Response:
+        """Plain REST PUT (used by Stage 4 issue title (k of N) renames).
+
+        Same retry / rate-limit observation contract as rest_post.
+        """
+        self.rate_limit.maybe_sleep()
+        url = f"{self.host}{path}"
+
+        def call() -> requests.Response:
+            return self._session.put(
+                url, headers=self._headers(), json=json, timeout=self._timeout
+            )
+
+        resp = retry_request(call)
+        self.rate_limit.observe(resp)
+        return resp
