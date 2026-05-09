@@ -194,3 +194,48 @@ def test_resolve_human_review_recorded_as_outcome(mock_session):
     )
     assert len(outcomes) == 1
     assert outcomes[0].kind == ResolutionKind.HUMAN_DEFERRED
+
+
+def test_resolve_trigger_resolve_on_v2_emits_human_deferred(mock_session, caplog):
+    """Peer-Dev I1 + Tech-Lead F2: TRIGGER_RESOLVE must not be a silent drop.
+
+    Until V2 is wired up (post-18.11 customer upgrade), the outcome list
+    stays 1:1 with the decision list by emitting HUMAN_DEFERRED.
+    """
+    import logging
+
+    client = GitlabClient(host="https://gitlab.com", token="t", session=mock_session)
+    ctx = OrchestratorContext(
+        client=client,
+        version=GitlabVersion(
+            18, 11, 0, "18.11.0", Deployment.DEDICATED, Capabilities(True)
+        ),  # supports_aiaction_resolve=True triggers V2 partition path
+        project_path="g/p",
+        max_vulns=10,
+        auto_dismiss_mode="never",
+    )
+    orch = Orchestrator(ctx)
+    vulns = [_vuln("gid://gitlab/Vulnerability/1")]
+    triage_results = [
+        TriageResult(
+            vuln_gid=vulns[0].gid,
+            classification=Classification.TP,
+            reasoning_text="exploitable",
+            ai_session_url="u",
+            latency_seconds=1.0,
+        )
+    ]
+    decisions = orch.partition(vulns, triage_results)
+    assert decisions[0].action == PartitionAction.TRIGGER_RESOLVE
+
+    with caplog.at_level(logging.WARNING):
+        outcomes = orch.resolve(
+            vulns, decisions, triage_results, project_id=42, run_id="testrun-trv2"
+        )
+
+    assert len(outcomes) == 1
+    assert outcomes[0].kind == ResolutionKind.HUMAN_DEFERRED
+    assert any(
+        "TRIGGER_RESOLVE" in record.message and "V2 path not active" in record.message
+        for record in caplog.records
+    )

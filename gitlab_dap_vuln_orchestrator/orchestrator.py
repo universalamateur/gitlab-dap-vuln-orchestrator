@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from .api.client import GitlabClient
 from .api.mutations import CREATE_ISSUE_FROM_VULNS, DISMISS_VULNS_BULK
-from .api.queries import VULNERABILITIES_QUERY
+from .api.queries import VULN_POLL_QUERY, VULNERABILITIES_QUERY
 from .api.version import GitlabVersion
 from .api.workflows import WorkflowTrigger
 from .domain import Classification, PartitionAction, ResolutionKind
@@ -69,17 +69,6 @@ def _make_run_id() -> str:
     """
     now = datetime.datetime.now(datetime.UTC)
     return now.strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
-
-
-_VULN_POLL_QUERY = """
-query Poll($id: VulnerabilityID!) {
-  vulnerability(id: $id) {
-    id
-    falsePositive
-    aiReasoningText
-  }
-}
-"""
 
 
 @dataclass
@@ -184,6 +173,11 @@ class Orchestrator:
             if not page_info.get("hasNextPage"):
                 break
             cursor = page_info.get("endCursor")
+            if not cursor:
+                # Defensive guard: a misbehaving server can return
+                # hasNextPage=true with endCursor=null. Without this guard
+                # we would loop forever issuing the same after:null query.
+                break
         return out
 
     # ------------------------------------------------------------------
@@ -199,6 +193,13 @@ class Orchestrator:
         at ctx.dap_concurrency (default 3). Per SPEC §5, each trigger costs
         1 credit and runs 30-120s.
         """
+        # TODO(v0.2 — V0.2-PUNCHLIST #19): SPEC §3 says "FP triage skips vulns
+        # with existing reasoning text." That guarantee is NOT implemented in
+        # v0.1: this method unconditionally fires a DAP trigger per vuln.
+        # SELECT does not yet fetch aiReasoningText, and Vulnerability has no
+        # such field. Operators running back-to-back smoke runs WILL re-trigger
+        # the flow on already-triaged vulns and burn 1 credit each. The trial
+        # at max_vulns=100 is bounded; this becomes a real cost at 1k+ runs.
         trig = WorkflowTrigger(client=self.ctx.client, agent_privileges_set="standard")
 
         def _one(v: Vulnerability) -> TriageResult:
@@ -208,9 +209,9 @@ class Orchestrator:
             # Poll the vuln record for reasoning text. v0.1: simple loop.
             # v0.2 will add backoff per V0.2-PUNCHLIST item #7.
             reasoning = ""
-            for _ in range(int(self.ctx.poll_timeout_seconds / 5)):
+            for _ in range(self.ctx.poll_timeout_seconds // 5):
                 time.sleep(5)
-                data = self.ctx.client.graphql(_VULN_POLL_QUERY, {"id": v.gid})
+                data = self.ctx.client.graphql(VULN_POLL_QUERY, {"id": v.gid})
                 vrec = (data or {}).get("vulnerability") or {}
                 reasoning = vrec.get("aiReasoningText") or ""
                 if reasoning:
@@ -344,6 +345,23 @@ class Orchestrator:
                     outcomes.append(
                         ResolutionOutcome(gid, ResolutionKind.ISSUE_LINKED, url, err_msg)
                     )
+
+        # TRIGGER_RESOLVE — V2 path on 18.11+. v0.1 only ships the V1 path
+        # (CREATE_ISSUE), so this branch logs and routes to HUMAN_DEFERRED so
+        # the outcome list stays in 1:1 correspondence with the decision list.
+        # Removing this no-op is part of the V2-activation work in v0.2 once
+        # the customer instance reaches 18.11. See V0.2-PUNCHLIST #8.
+        for d in decisions:
+            if d.action == PartitionAction.TRIGGER_RESOLVE:
+                LOG.warning(
+                    "TRIGGER_RESOLVE on %s: V2 path not active in v0.1; "
+                    "emitting HUMAN_DEFERRED for vuln %s",
+                    self.ctx.version.raw,
+                    d.vuln_gid,
+                )
+                outcomes.append(
+                    ResolutionOutcome(d.vuln_gid, ResolutionKind.HUMAN_DEFERRED, None)
+                )
 
         # HUMAN_REVIEW gets recorded.
         for d in decisions:

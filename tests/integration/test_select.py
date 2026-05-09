@@ -74,3 +74,99 @@ def test_orchestrator_context_defaults():
     assert ctx.dap_concurrency == 3
     assert ctx.poll_timeout_seconds == 120  # E2 explicitly required
     assert ctx.auto_dismiss_mode == "never"  # SPEC §1 default
+
+
+def test_select_breaks_on_null_cursor_with_has_next_page(mock_session):
+    """Performance M1: defensive guard against pagination server bug.
+
+    If a server returns hasNextPage=true with endCursor=null, the loop must
+    terminate rather than spin forever issuing identical queries.
+    """
+    bad_page_resp = MagicMock(status_code=200)
+    bad_page_resp.headers = {}
+    bad_page_resp.json.return_value = {
+        "data": {
+            "project": {
+                "id": "gid://gitlab/Project/100",
+                "vulnerabilities": {
+                    "pageInfo": {"hasNextPage": True, "endCursor": None},
+                    "nodes": [
+                        {
+                            "id": "gid://gitlab/Vulnerability/1",
+                            "title": "x",
+                            "severity": "HIGH",
+                            "state": "DETECTED",
+                            "reportType": "SAST",
+                            "falsePositive": False,
+                            "detectedAt": "2026-05-01T00:00:00Z",
+                            "primaryIdentifier": None,
+                            "identifiers": [],
+                            "scanner": None,
+                            "location": {"file": "a.rb", "startLine": "1", "endLine": "1"},
+                            "issueLinks": {"nodes": []},
+                            "mergeRequestLinks": {"nodes": []},
+                        }
+                    ],
+                },
+            }
+        }
+    }
+    mock_session.post.return_value = bad_page_resp
+    ctx = _ctx(mock_session)
+    orch = Orchestrator(ctx)
+    vulns = orch.select()  # MUST return, not spin
+    assert len(vulns) == 1
+    # Only one POST should have been made — no spin.
+    assert mock_session.post.call_count == 1
+
+
+def test_select_walks_two_pages_with_cursor(mock_session):
+    """Peer-Dev I2: multi-page pagination — second call uses endCursor."""
+    page1 = MagicMock(status_code=200)
+    page1.headers = {}
+    page1.json.return_value = load_fixture("graphql/select_two_pages.json")
+    # Second page: hasNextPage=false, one more vuln node.
+    page2 = MagicMock(status_code=200)
+    page2.headers = {}
+    page2.json.return_value = {
+        "data": {
+            "project": {
+                "id": "gid://gitlab/Project/100",
+                "vulnerabilities": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": [
+                        {
+                            "id": "gid://gitlab/Vulnerability/3",
+                            "title": "Path traversal",
+                            "severity": "HIGH",
+                            "state": "DETECTED",
+                            "reportType": "SAST",
+                            "falsePositive": False,
+                            "detectedAt": "2026-05-01T00:00:00Z",
+                            "primaryIdentifier": None,
+                            "identifiers": [],
+                            "scanner": None,
+                            "location": {"file": "lib/path.rb", "startLine": "5", "endLine": "5"},
+                            "issueLinks": {"nodes": []},
+                            "mergeRequestLinks": {"nodes": []},
+                        }
+                    ],
+                },
+            }
+        }
+    }
+    mock_session.post.side_effect = [page1, page2]
+
+    ctx = _ctx(mock_session)
+    orch = Orchestrator(ctx)
+    vulns = orch.select()
+
+    assert len(vulns) == 3  # 2 from page1 + 1 from page2
+    assert {v.gid for v in vulns} == {
+        "gid://gitlab/Vulnerability/1",
+        "gid://gitlab/Vulnerability/2",
+        "gid://gitlab/Vulnerability/3",
+    }
+    # Second call's `after` variable must equal the page1 endCursor.
+    second_call_vars = mock_session.post.call_args_list[1].kwargs["json"]["variables"]
+    assert second_call_vars["after"] == "eyJpZCI6IjEwMDAifQ=="

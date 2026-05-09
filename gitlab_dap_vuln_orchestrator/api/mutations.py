@@ -33,6 +33,11 @@ mutation CreateIssueFromVulns($projectId: ProjectID!, $ids: [VulnerabilityID!]!)
 }
 """
 
+# v0.2: used only when SPEC §9 [VERIFY] #1 returns linkType=RELATED from
+# vulnerabilitiesCreateIssue, in which case Stage 4 must follow up with this
+# mutation to set CREATED for sidebar parity. Pre-trial smoke (2026-05-10)
+# resolves the [VERIFY]; if RELATED, the orchestrator will start using this
+# in v0.1.x. Until then it is intentional dead code, not scaffolding.
 LINK_ISSUE_TO_VULNS = """
 mutation LinkIssueToVulns($issueId: IssueID!, $ids: [VulnerabilityID!]!) {
   vulnerabilityIssueLinkCreate(input: {
