@@ -17,7 +17,7 @@ from .api.version import GitlabVersion
 from .api.workflows import WorkflowTrigger
 from .domain import Classification, PartitionAction, ResolutionKind
 from .domain.confidence import DEFAULT_MARKERS, parse_reasoning
-from .domain.sanitize import sanitize_for_markdown
+from .domain.sanitize import sanitize_for_markdown, sanitize_title
 from .domain.triage import PartitionDecision
 from .domain.triage import partition as partition_one
 from .domain.vulnerability import Vulnerability
@@ -105,6 +105,7 @@ class OrchestratorContext:
     dap_concurrency: int = 3
     poll_timeout_seconds: int = 120
     auto_dismiss_mode: str = "never"
+    validate_enabled: bool = True
 
 
 class Orchestrator:
@@ -452,7 +453,7 @@ class Orchestrator:
         outcomes = self.resolve(
             vulns, decisions, triage, project_id=project_id, run_id=run_id
         )
-        validations = self.validate(outcomes)
+        validations = self.validate(outcomes, skip=not self.ctx.validate_enabled)
         return RunRecord(
             run_id=run_id,
             project_path=self.ctx.project_path,
@@ -479,7 +480,7 @@ class Orchestrator:
         are logged but not fatal — the issue is still created.
         """
         path = f"/api/v4/projects/{project_id}/issues/{issue_iid}"
-        new_title = f"{original_title} {suffix}".strip()
+        new_title = f"{sanitize_title(original_title, max_len=200)} {suffix}".strip()
         try:
             resp = self.ctx.client.rest_put(path, json={"title": new_title})
         except Exception as exc:

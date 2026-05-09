@@ -55,6 +55,9 @@ class Config:
 
     output_dir: str = "runs"
     formats: list[str] = field(default_factory=lambda: ["json", "markdown"])
+    # NOTE: not yet wired in v0.1 — posting the Markdown summary as an issue
+    # note is a v0.2 enhancement. Captured here so the YAML schema is forward-
+    # compatible. See V0.2-PUNCHLIST follow-up.
     report_to_issue: int | None = None
 
     http_timeout_seconds: int = 30

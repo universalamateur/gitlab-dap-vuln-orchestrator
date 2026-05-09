@@ -81,6 +81,7 @@ def _build_context(cfg: Config, *, dry_run: bool) -> OrchestratorContext:
         dap_concurrency=cfg.max_concurrent_flows,
         poll_timeout_seconds=cfg.poll_timeout_seconds,
         auto_dismiss_mode=cfg.auto_dismiss,
+        validate_enabled=cfg.validate_enabled,
     )
 
 
@@ -185,11 +186,17 @@ def run_command(ctx: click.Context) -> None:
     dry_run: bool = ctx.obj["dry_run"]
 
     if dry_run:
-        # v0.1 dry-run is informational only; full no-mutation path is v0.2.
-        LOG.warning("--dry-run is informational in v0.1; mutations still happen if reached.")
+        click.echo(
+            "WARNING: --dry-run is informational in v0.1 — mutations still happen. "
+            "The no-mutation mode is a v0.2 deliverable.",
+            err=True,
+        )
 
     try:
         oc = _build_context(cfg, dry_run=dry_run)
+    except ValueError as exc:
+        click.echo(f"Configuration error: {exc}", err=True)
+        sys.exit(5)
     except AuthError as exc:
         click.echo(f"Auth error during version probe: {exc}", err=True)
         sys.exit(3)

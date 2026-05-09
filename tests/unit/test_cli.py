@@ -198,3 +198,15 @@ def test_cli_run_uppercases_severity_for_orchestrator(monkeypatch, tmp_path):
         )
     assert result.exit_code == 0, result.output
     assert captured["ctx"].severity == ["CRITICAL", "HIGH"]
+
+
+def test_cli_run_rejects_http_host_with_exit_5(monkeypatch, tmp_path):
+    """AppSec Medium: ValueError from GitlabClient (http:// host) → exit 5, not traceback."""
+    monkeypatch.setenv("GL_PAT", "glpat-test")
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(
+        cli, ["--gitlab-host", "http://gitlab.example.com", "--project", "g/p", "run"]
+    )
+    assert result.exit_code == 5
+    assert "TLS required" in result.output or "Configuration error" in result.output

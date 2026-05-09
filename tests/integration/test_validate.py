@@ -100,3 +100,27 @@ def test_validate_skips_dismissed_and_human_deferred(mock_session):
     results = orch.validate(outcomes)
     assert results == []
     mock_session.post.assert_not_called()
+
+
+def test_validate_skipped_when_validate_enabled_false(mock_session):
+    """Reviewer-convergent (Design Principles + Performance): validate_enabled=False
+    in context must skip Stage 5 entirely."""
+    client = GitlabClient(host="https://gitlab.com", token="t", session=mock_session)
+    ctx = OrchestratorContext(
+        client=client,
+        version=GitlabVersion(
+            18, 10, 5, "18.10.5", Deployment.DEDICATED, Capabilities(False)
+        ),
+        project_path="g/p",
+        max_vulns=10,
+        validate_enabled=False,
+    )
+    orch = Orchestrator(ctx)
+    outcomes = [
+        ResolutionOutcome("gid://gitlab/Vulnerability/1", ResolutionKind.ISSUE_LINKED, "u")
+    ]
+    # Direct invocation honors skip flag in run() — but validate() called with default
+    # skip=False still runs the query. The integration is at run().
+    results = orch.validate(outcomes, skip=not ctx.validate_enabled)
+    assert results == []
+    mock_session.post.assert_not_called()

@@ -182,3 +182,14 @@ def test_uppercase_token_key_caught(tmp_path):
     with pytest.raises(SystemExit) as exc_info:
         load_config(str(cfg_path))
     assert exc_info.value.code == 5
+
+
+def test_token_key_named_gl_pat_exits_5(tmp_path):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "named_gl_pat.yml",
+        "gitlab:\n  host: https://x\n  gl_pat: \"any value\"\n",
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
