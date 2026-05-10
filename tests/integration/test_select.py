@@ -104,7 +104,7 @@ def test_select_breaks_on_null_cursor_with_has_next_page(mock_session):
                             "scanner": None,
                             "location": {"file": "a.rb", "startLine": "1", "endLine": "1"},
                             "issueLinks": {"nodes": []},
-                            "mergeRequestLinks": {"nodes": []},
+                            "mergeRequests": {"nodes": []},
                         }
                     ],
                 },
@@ -148,7 +148,7 @@ def test_select_walks_two_pages_with_cursor(mock_session):
                             "scanner": None,
                             "location": {"file": "lib/path.rb", "startLine": "5", "endLine": "5"},
                             "issueLinks": {"nodes": []},
-                            "mergeRequestLinks": {"nodes": []},
+                            "mergeRequests": {"nodes": []},
                         }
                     ],
                 },

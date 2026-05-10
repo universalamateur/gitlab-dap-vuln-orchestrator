@@ -19,7 +19,7 @@
             "scanner": { "name": "Semgrep", "vendor": "GitLab", "externalId": "semgrep" },
             "location": { "file": "app/users.rb", "startLine": "42", "endLine": "42" },
             "issueLinks": { "nodes": [] },
-            "mergeRequestLinks": { "nodes": [] }
+            "mergeRequests": { "nodes": [] }
           },
           {
             "id": "gid://gitlab/Vulnerability/2",
@@ -35,7 +35,7 @@
             "scanner": { "name": "Semgrep", "vendor": "GitLab", "externalId": "semgrep" },
             "location": { "file": "app/views/posts/show.html.erb", "startLine": "10", "endLine": "10" },
             "issueLinks": { "nodes": [] },
-            "mergeRequestLinks": { "nodes": [] }
+            "mergeRequests": { "nodes": [] }
           }
         ]
       }

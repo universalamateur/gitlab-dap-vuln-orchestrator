@@ -19,7 +19,7 @@
             "scanner": { "name": "Semgrep", "vendor": "GitLab", "externalId": "semgrep" },
             "location": { "file": "app/users.rb", "startLine": "42", "endLine": "42" },
             "issueLinks": { "nodes": [] },
-            "mergeRequestLinks": { "nodes": [] }
+            "mergeRequests": { "nodes": [] }
           }
         ]
       }

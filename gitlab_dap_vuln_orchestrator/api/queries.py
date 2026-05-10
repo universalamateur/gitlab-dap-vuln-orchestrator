@@ -61,7 +61,7 @@ query SASTVulns(
           }
         }
         issueLinks { nodes { id linkType issue { iid webUrl state } } }
-        mergeRequestLinks { nodes { mergeRequest { iid webUrl state } } }
+        mergeRequests { nodes { iid webUrl state } }
       }
     }
   }
