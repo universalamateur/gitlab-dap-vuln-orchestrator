@@ -220,7 +220,15 @@ class Orchestrator:
         # such field. Operators running back-to-back smoke runs WILL re-trigger
         # the flow on already-triaged vulns and burn 1 credit each. The trial
         # at max_vulns=100 is bounded; this becomes a real cost at 1k+ runs.
-        trig = WorkflowTrigger(client=self.ctx.client, agent_privileges_set="standard")
+        LOG.warning(
+            "re-triggering %d vulns; each consumes 1 DAP credit. "
+            "V0.2-PUNCHLIST #19 will skip already-triaged vulns.",
+            len(vulns),
+        )
+        trig = WorkflowTrigger(
+            client=self.ctx.client,
+            agent_privileges_set=self.ctx.agent_privileges_set,
+        )
 
         def _one(v: Vulnerability) -> TriageResult:
             t0 = time.time()
@@ -236,9 +244,14 @@ class Orchestrator:
                 reasoning = vrec.get("aiReasoningText") or ""
                 if reasoning:
                     break
+            conf = parse_reasoning(
+                reasoning,
+                false_positive_flag=v.false_positive_flag,
+                markers=self.ctx.confidence_markers,
+            )
             return TriageResult(
                 vuln_gid=v.gid,
-                classification=None,
+                classification=conf.classification,
                 reasoning_text=reasoning,
                 ai_session_url=session_url,
                 latency_seconds=time.time() - t0,
@@ -248,7 +261,24 @@ class Orchestrator:
         with ThreadPoolExecutor(max_workers=self.ctx.dap_concurrency) as pool:
             futures = {pool.submit(_one, v): v for v in vulns}
             for fut in as_completed(futures):
-                results.append(fut.result())
+                try:
+                    results.append(fut.result())
+                except Exception as exc:
+                    failed_vuln = futures[fut]
+                    LOG.error(
+                        "triage worker raised for %s: %s — routing to HUMAN_DEFERRED",
+                        failed_vuln.gid,
+                        exc,
+                    )
+                    results.append(
+                        TriageResult(
+                            vuln_gid=failed_vuln.gid,
+                            classification=None,
+                            reasoning_text="",
+                            ai_session_url="",
+                            latency_seconds=0.0,
+                        )
+                    )
         return results
 
     # ------------------------------------------------------------------
@@ -270,7 +300,7 @@ class Orchestrator:
             conf = parse_reasoning(
                 tr.reasoning_text,
                 false_positive_flag=v.false_positive_flag,
-                markers=DEFAULT_MARKERS,
+                markers=self.ctx.confidence_markers,
             )
             decisions.append(
                 partition_one(

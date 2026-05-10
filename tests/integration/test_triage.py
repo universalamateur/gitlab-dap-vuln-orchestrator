@@ -87,6 +87,75 @@ def test_triage_fans_out_concurrently(mock_session, monkeypatch):
     }
 
 
+def test_triage_worker_exception_does_not_kill_batch(mock_session, monkeypatch):
+    """B1: if one worker raises, the batch continues; failed vuln gets empty TriageResult."""
+    monkeypatch.setattr(
+        "gitlab_dap_vuln_orchestrator.orchestrator.time.sleep", lambda _: None
+    )
+
+    trigger_resp_ok = MagicMock(status_code=200)
+    trigger_resp_ok.headers = {}
+    trigger_resp_ok.json.return_value = {"id": 1, "session_url": "u"}
+
+    poll_resp = MagicMock(status_code=200)
+    poll_resp.headers = {}
+    poll_resp.json.return_value = {
+        "data": {
+            "vulnerability": {
+                "id": "x",
+                "falsePositive": False,
+                "aiReasoningText": "exploitable code path",
+            }
+        }
+    }
+
+    call_count = {"n": 0}
+
+    def _post(url, **kwargs):
+        if "/duo_workflows/" in url:
+            call_count["n"] += 1
+            # Fail the first workflow trigger (Vulnerability/1), succeed for Vulnerability/2.
+            if call_count["n"] == 1:
+                raise RuntimeError("simulated DAP API error")
+            return trigger_resp_ok
+        return poll_resp
+
+    mock_session.post.side_effect = _post
+
+    client = GitlabClient(host="https://gitlab.com", token="t", session=mock_session)
+    ctx = OrchestratorContext(
+        client=client,
+        version=GitlabVersion(
+            18, 10, 5, "18.10.5", Deployment.DEDICATED, Capabilities(False)
+        ),
+        project_path="g/p",
+        max_vulns=10,
+        dap_concurrency=1,  # serial to make the trigger ordering deterministic
+    )
+    orch = Orchestrator(ctx)
+    results = orch.triage(
+        [
+            _vuln("gid://gitlab/Vulnerability/1"),
+            _vuln("gid://gitlab/Vulnerability/2"),
+        ],
+        project_id=42,
+    )
+
+    assert len(results) == 2
+    gids = {r.vuln_gid for r in results}
+    assert gids == {
+        "gid://gitlab/Vulnerability/1",
+        "gid://gitlab/Vulnerability/2",
+    }
+    # The failed vuln should have empty reasoning and None classification.
+    failed = next(r for r in results if r.vuln_gid == "gid://gitlab/Vulnerability/1")
+    assert failed.reasoning_text == ""
+    assert failed.classification is None
+    # The successful vuln should have reasoning.
+    ok = next(r for r in results if r.vuln_gid == "gid://gitlab/Vulnerability/2")
+    assert ok.reasoning_text == "exploitable code path"
+
+
 def test_triage_returns_empty_reasoning_on_timeout(mock_session, monkeypatch):
     """If polling times out before reasoning_text appears, reasoning_text is ''.
 
