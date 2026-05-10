@@ -66,10 +66,12 @@ def _build_context(cfg: Config) -> OrchestratorContext:
     )
 
     # Use the client's session so detect() goes through the same Session
-    # (not the underlying httpx). Note: detect() uses retry_request internally
-    # since the M1 review fix.
+    # (and shares the rate-limit observation surface). The PAT is threaded
+    # through because /api/v4/version requires authentication on GitLab.com.
+    # The deeper refactor (replace _session reach with client.detect_version)
+    # is the v0.1.x backlog item this fix continues to point at.
     raw_session = client._session
-    version = detect(raw_session, cfg.gitlab_host)
+    version = detect(raw_session, cfg.gitlab_host, token=token)
     LOG.info(
         "GitLab version detected: %s (%s); supports_aiaction_resolve=%s",
         version.raw,

@@ -70,17 +70,26 @@ def classify_deployment(host: str) -> Deployment:
     return Deployment.SELF_MANAGED
 
 
-def detect(session: requests.Session, host: str) -> GitlabVersion:
+def detect(session: requests.Session, host: str, *, token: str = "") -> GitlabVersion:
     """Hit GET /api/v4/version and combine with deployment classification.
 
     Routes through retry_request so a 401/403 raises AuthError (exit 3) and
     a connection failure raises ConnectivityError (exit 4) — consistent with
     every other HTTP path in this package.
+
+    `token` carries the PRIVATE-TOKEN header value when supplied. The /api/v4/version
+    endpoint requires authentication on GitLab.com; the orchestrator threads the
+    operator's PAT through here. Default empty preserves the older test-time
+    contract (mocked sessions don't care about auth).
     """
     from .retry import retry_request  # local import avoids circular at module load
 
+    headers = {"PRIVATE-TOKEN": token} if token else {}
+
     def call() -> requests.Response:
-        return session.get(f"{host.rstrip('/')}/api/v4/version", timeout=30)
+        return session.get(
+            f"{host.rstrip('/')}/api/v4/version", headers=headers, timeout=30
+        )
 
     resp = retry_request(call)
     if resp.status_code != 200:
