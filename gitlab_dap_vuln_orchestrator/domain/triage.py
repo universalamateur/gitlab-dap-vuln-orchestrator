@@ -34,23 +34,23 @@ def partition(
 ) -> PartitionDecision:
     """Route one vuln to its action.
 
-    mode: 'never' | 'conservative' | 'aggressive' (aggressive disabled in v0.1).
+    mode: only 'never' is supported in v0.1.x. Passing 'conservative' or
+    'aggressive' raises ValueError — defense in depth in case a caller bypasses
+    the CLI/config validation layer. Both modes are gated behind an attestation
+    flow that lands in v0.2.
     """
-    if conf.classification == Classification.FP:
-        if mode == "never":
-            return PartitionDecision(
-                vuln_gid=vuln.gid,
-                action=PartitionAction.HUMAN_REVIEW,
-                batch_key=None,
-                reason="auto_dismiss=never; FP recorded but not actioned",
-            )
-        if mode in ("conservative", "aggressive"):
-            return PartitionDecision(
-                vuln_gid=vuln.gid,
-                action=PartitionAction.DISMISS_AS_FP,
-                batch_key=None,
-                reason=f"FP with marker '{conf.evidence_text}' (mode={mode})",
-            )
+    if mode in ("conservative", "aggressive"):
+        raise ValueError(
+            "v0.1.x supports auto_dismiss=never only — "
+            "conservative + aggressive land in v0.2"
+        )
+    if conf.classification == Classification.FP and mode == "never":
+        return PartitionDecision(
+            vuln_gid=vuln.gid,
+            action=PartitionAction.HUMAN_REVIEW,
+            batch_key=None,
+            reason="auto_dismiss=never; FP recorded but not actioned",
+        )
     if conf.classification == Classification.TP:
         if supports_v2:
             return PartitionDecision(

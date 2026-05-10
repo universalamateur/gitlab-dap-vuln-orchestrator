@@ -210,3 +210,39 @@ def test_cli_run_rejects_http_host_with_exit_5(monkeypatch, tmp_path):
     )
     assert result.exit_code == 5
     assert "TLS required" in result.output or "Configuration error" in result.output
+
+
+def test_cli_run_unexpected_error_writes_stub_and_exits_6(monkeypatch, tmp_path):
+    """B3: unexpected RuntimeError from Orchestrator.run → exit 6 + stub report files."""
+    monkeypatch.setenv("GL_PAT", "glpat-test")
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+
+    with patch("gitlab_dap_vuln_orchestrator.cli.detect") as detect_mock, patch(
+        "gitlab_dap_vuln_orchestrator.cli.Orchestrator"
+    ) as orch_cls:
+        detect_mock.return_value = GitlabVersion(
+            18, 10, 5, "18.10.5", Deployment.DEDICATED, Capabilities(False)
+        )
+        orch_instance = MagicMock()
+        orch_instance.run.side_effect = RuntimeError("something went boom")
+        orch_cls.return_value = orch_instance
+
+        result = runner.invoke(
+            cli, ["--gitlab-host", "https://gitlab.com", "--project", "g/p", "run"]
+        )
+
+    assert result.exit_code == 6
+    # Stub run-report files should exist under runs/.
+    run_dirs = list((tmp_path / "runs").iterdir())
+    assert len(run_dirs) == 1, f"Expected 1 run dir, got {run_dirs}"
+    assert (run_dirs[0] / "run-report.json").is_file()
+    assert (run_dirs[0] / "run-report.md").is_file()
+
+
+def test_cli_run_no_dry_run_flag(monkeypatch, tmp_path):
+    """A4: --dry-run flag must not exist in v0.1.2."""
+    runner = CliRunner()
+    result = runner.invoke(cli, ["--help"])
+    assert "dry-run" not in result.output
+    assert "dry_run" not in result.output

@@ -108,6 +108,8 @@ def test_token_key_named_gl_pat_in_list_value_is_inert(tmp_path):
 
 
 def test_yaml_overrides_defaults_for_all_sections(tmp_path):
+    # auto_dismiss must stay 'never' and max_failures at 5 — both blocked by
+    # _validate_config in v0.1.x. This test covers the valid subset of fields.
     cfg_path = _write_yaml(
         tmp_path,
         "full.yml",
@@ -125,7 +127,7 @@ triage:
   max_concurrent_flows: 5
   agent_privileges_set: minimal
 partition:
-  auto_dismiss: conservative
+  auto_dismiss: never
   confidence_markers:
     - "test marker"
 resolve:
@@ -141,7 +143,7 @@ reporting:
   report_to_issue: 42
 operational:
   http_timeout_seconds: 60
-  max_failures: 1
+  max_failures: 5
   retry_attempts: 5
   log_level: DEBUG
 """.strip(),
@@ -154,12 +156,48 @@ operational:
     assert cfg.poll_timeout_seconds == 60
     assert cfg.max_concurrent_flows == 5
     assert cfg.agent_privileges_set == "minimal"
-    assert cfg.auto_dismiss == "conservative"
+    assert cfg.auto_dismiss == "never"
     assert cfg.confidence_markers == ["test marker"]
     assert cfg.default_reviewers == ["@a", "@b"]
     assert cfg.validate_enabled is False
     assert cfg.report_to_issue == 42
     assert cfg.log_level == "DEBUG"
+
+
+def test_non_never_auto_dismiss_exits_5(tmp_path):
+    """_validate_config: auto_dismiss != 'never' → exit 5."""
+    cfg_path = _write_yaml(
+        tmp_path,
+        "bad_dismiss.yml",
+        "partition:\n  auto_dismiss: conservative\n",
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
+
+
+def test_non_file_issue_grouping_exits_5(tmp_path):
+    """_validate_config: issue_grouping != 'file' → exit 5."""
+    cfg_path = _write_yaml(
+        tmp_path,
+        "bad_grouping.yml",
+        "resolve:\n  issue_grouping: cwe\n",
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
+
+
+def test_non_default_max_failures_exits_5(tmp_path):
+    """_validate_config: max_failures != 5 (the default) → exit 5."""
+    cfg_path = _write_yaml(
+        tmp_path,
+        "bad_failures.yml",
+        "operational:\n  max_failures: 1\n",
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
 
 
 def test_unknown_keys_ignored_for_forward_compat(tmp_path):

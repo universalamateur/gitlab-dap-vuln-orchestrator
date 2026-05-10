@@ -106,6 +106,9 @@ class OrchestratorContext:
     poll_timeout_seconds: int = 120
     auto_dismiss_mode: str = "never"
     validate_enabled: bool = True
+    confidence_markers: list[str] = field(default_factory=lambda: list(DEFAULT_MARKERS))
+    agent_privileges_set: str = "standard"
+    retry_attempts: int = 3
 
 
 class Orchestrator:

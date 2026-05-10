@@ -124,6 +124,39 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     return loaded or {}
 
 
+def _validate_config(cfg: Config) -> None:
+    """Reject dead / unsafe config knobs that are blocked in v0.1.x.
+
+    Mirrors _scan_for_token_leak failure pattern: call _bail on violation.
+
+    auto_dismiss:
+        Only 'never' is safe in v0.1.x. 'conservative' and 'aggressive' are
+        blocked until the attestation gate lands in v0.2.
+    issue_grouping:
+        Only 'file' is implemented. Any other value is a config error.
+    max_failures:
+        The field is parsed but not yet wired. Reject any non-default value so
+        operators aren't silently surprised by the absence of the enforcement
+        they configured.
+    """
+    if cfg.auto_dismiss != "never":
+        _bail(
+            f"Config error: auto_dismiss={cfg.auto_dismiss!r} is not supported in v0.1.x. "
+            "Only 'never' is allowed. conservative + aggressive land in v0.2."
+        )
+    if cfg.issue_grouping not in ("file",):
+        _bail(
+            f"Config error: issue_grouping={cfg.issue_grouping!r} is not supported in v0.1.x. "
+            "Only 'file' is implemented."
+        )
+    if cfg.max_failures != 5:
+        _bail(
+            f"Config error: max_failures={cfg.max_failures!r} is not wired in v0.1.x. "
+            "Leave it at the default (5) or omit it from config. "
+            "Enforcement lands in v0.2."
+        )
+
+
 def load_config(explicit_path: str | None = None) -> Config:
     """Resolve and load config per SPEC §7. Token-leak guard runs on loaded YAML."""
     cfg = Config()
@@ -133,6 +166,7 @@ def load_config(explicit_path: str | None = None) -> Config:
             _scan_for_token_leak(data)
             _apply(cfg, data)
             break  # first match wins
+    _validate_config(cfg)
     return cfg
 
 

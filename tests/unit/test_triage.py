@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pytest
+
 from gitlab_dap_vuln_orchestrator.domain import Classification, PartitionAction
 from gitlab_dap_vuln_orchestrator.domain.confidence import Confidence
 from gitlab_dap_vuln_orchestrator.domain.triage import partition
@@ -23,11 +25,16 @@ def test_fp_with_never_mode_returns_human_review():
     assert decision.action == PartitionAction.HUMAN_REVIEW
 
 
-def test_fp_with_conservative_mode_returns_dismiss():
-    decision = partition(
-        FakeVuln("g1"), _conf(Classification.FP), mode="conservative", supports_v2=False
-    )
-    assert decision.action == PartitionAction.DISMISS_AS_FP
+def test_conservative_mode_raises_value_error():
+    """A3 defensive guard: conservative mode is blocked in v0.1.x — raises ValueError."""
+    with pytest.raises(ValueError, match="v0.1.x supports auto_dismiss=never only"):
+        partition(FakeVuln("g1"), _conf(Classification.FP), mode="conservative", supports_v2=False)
+
+
+def test_aggressive_mode_raises_value_error():
+    """A3 defensive guard: aggressive mode is blocked in v0.1.x — raises ValueError."""
+    with pytest.raises(ValueError, match="v0.1.x supports auto_dismiss=never only"):
+        partition(FakeVuln("g1"), _conf(Classification.FP), mode="aggressive", supports_v2=False)
 
 
 def test_tp_v1_returns_create_issue_keyed_by_file():
@@ -50,7 +57,7 @@ def test_undetermined_returns_human_review():
     decision = partition(
         FakeVuln("g1"),
         _conf(Classification.UNDETERMINED),
-        mode="conservative",
+        mode="never",
         supports_v2=False,
     )
     assert decision.action == PartitionAction.HUMAN_REVIEW

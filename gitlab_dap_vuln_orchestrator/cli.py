@@ -10,6 +10,7 @@ Exit codes per SPEC §4:
   3 — auth failure (401/403)
   4 — connectivity / DNS
   5 — configuration error
+  6 — unexpected runtime error (stub run-report written; inspect run-report.json)
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ from .api.client import GitlabClient
 from .api.retry import AuthError, ConnectivityError
 from .api.version import detect
 from .config import Config, load_config
-from .orchestrator import Orchestrator, OrchestratorContext, RunRecord
+from .orchestrator import Orchestrator, OrchestratorContext, RunRecord, _make_run_id
 from .reporting import render_json, render_markdown
 
 LOG = logging.getLogger(__name__)
@@ -41,7 +42,7 @@ def _configure_logging(level_name: str) -> None:
     )
 
 
-def _build_context(cfg: Config, *, dry_run: bool) -> OrchestratorContext:
+def _build_context(cfg: Config) -> OrchestratorContext:
     """Build OrchestratorContext + GitlabClient. Raises AuthError if GL_PAT missing."""
     token = os.environ.get("GL_PAT", "")
     if not token:
@@ -82,6 +83,9 @@ def _build_context(cfg: Config, *, dry_run: bool) -> OrchestratorContext:
         poll_timeout_seconds=cfg.poll_timeout_seconds,
         auto_dismiss_mode=cfg.auto_dismiss,
         validate_enabled=cfg.validate_enabled,
+        confidence_markers=cfg.confidence_markers,
+        agent_privileges_set=cfg.agent_privileges_set,
+        retry_attempts=cfg.retry_attempts,
     )
 
 
@@ -122,12 +126,12 @@ def _exit_code_for_record(record: RunRecord) -> int:
 @click.option("--report-types", "report_types", default=None,
               help="Comma-separated report types (default: sast).")
 @click.option("--auto-dismiss", "auto_dismiss",
-              type=click.Choice(["never", "conservative", "aggressive"]),
-              default=None, help="auto_dismiss mode. Default: never.")
+              type=click.Choice(["never"]),
+              default=None,
+              help="auto_dismiss mode. Only 'never' is supported in v0.1.x. "
+                   "conservative + aggressive land in v0.2.")
 @click.option("--dap-concurrency", "dap_concurrency", type=int, default=None,
               help="Max concurrent DAP triggers. Default: 3.")
-@click.option("--dry-run", is_flag=True, default=False,
-              help="Reserved for future no-mutation mode (v0.1 logs only).")
 @click.option("--verbose", is_flag=True, default=False,
               help="Set log level to DEBUG.")
 @click.pass_context
@@ -141,7 +145,6 @@ def cli(
     report_types: str | None,
     auto_dismiss: str | None,
     dap_concurrency: int | None,
-    dry_run: bool,
     verbose: bool,
 ) -> None:
     """gitlab-dap-vuln-orchestrator — drive DAP foundational flows over a vuln report."""
@@ -175,25 +178,21 @@ def cli(
 
     ctx.ensure_object(dict)
     ctx.obj["config"] = cfg
-    ctx.obj["dry_run"] = dry_run
 
 
 @cli.command("run")
 @click.pass_context
 def run_command(ctx: click.Context) -> None:
-    """Run the full SELECT → TRIAGE → PARTITION → RESOLVE → VALIDATE → REPORT pipeline."""
-    cfg: Config = ctx.obj["config"]
-    dry_run: bool = ctx.obj["dry_run"]
+    """Run the full SELECT → TRIAGE → PARTITION → RESOLVE → VALIDATE → REPORT pipeline.
 
-    if dry_run:
-        click.echo(
-            "WARNING: --dry-run is informational in v0.1 — mutations still happen. "
-            "The no-mutation mode is a v0.2 deliverable.",
-            err=True,
-        )
+    WARNING: this command mutates GitLab state (dismisses vulns, creates issues).
+    Run against a fork first if unsure. The no-mutation dry-run mode is a v0.2
+    deliverable (V0.2-PUNCHLIST #8).
+    """
+    cfg: Config = ctx.obj["config"]
 
     try:
-        oc = _build_context(cfg, dry_run=dry_run)
+        oc = _build_context(cfg)
     except ValueError as exc:
         click.echo(f"Configuration error: {exc}", err=True)
         sys.exit(5)
@@ -208,6 +207,7 @@ def run_command(ctx: click.Context) -> None:
         sys.exit(4)
 
     orch = Orchestrator(oc)
+    output_dir = Path(cfg.output_dir)
     try:
         record = orch.run()
     except AuthError as exc:
@@ -216,8 +216,21 @@ def run_command(ctx: click.Context) -> None:
     except ConnectivityError as exc:
         click.echo(f"Connectivity error: {exc}", err=True)
         sys.exit(4)
+    except Exception as exc:
+        LOG.exception("orchestrator failed unexpectedly: %s", exc)
+        stub = RunRecord(
+            run_id=_make_run_id(),
+            project_path=cfg.project,
+            version=oc.version,
+            vulns=[],
+            triage=[],
+            decisions=[],
+            outcomes=[],
+            validations=[],
+        )
+        _write_reports(stub, output_dir, cfg.formats)
+        sys.exit(6)
 
-    output_dir = Path(cfg.output_dir)
     written = _write_reports(record, output_dir, cfg.formats)
 
     summary = {

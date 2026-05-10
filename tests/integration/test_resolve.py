@@ -94,7 +94,16 @@ def test_partition_then_resolve_v1_creates_issues_per_file(mock_session):
 
 
 def test_resolve_dismiss_comment_includes_run_id_and_sanitized_excerpt(mock_session):
-    """Errata E4: dismiss comment carries run_id + sanitized excerpt."""
+    """Errata E4: dismiss comment carries run_id + sanitized excerpt.
+
+    In v0.1.2, conservative mode is blocked at the CLI/config layer (A1, A2).
+    This test exercises the resolve() dismiss path directly by building
+    a DISMISS_AS_FP decision manually — simulating a future v0.2 mode where
+    dismissal is enabled. The sanitization contract (run_id + HTML-escaped
+    excerpt) remains valid regardless of mode.
+    """
+    from gitlab_dap_vuln_orchestrator.domain.triage import PartitionDecision
+
     dismiss_resp = MagicMock(status_code=200)
     dismiss_resp.headers = {}
     dismiss_resp.json.return_value = {
@@ -102,7 +111,7 @@ def test_resolve_dismiss_comment_includes_run_id_and_sanitized_excerpt(mock_sess
     }
     mock_session.post.return_value = dismiss_resp
 
-    orch = Orchestrator(_ctx(mock_session, mode="conservative"))
+    orch = Orchestrator(_ctx(mock_session, mode="never"))
     vulns = [_vuln("gid://gitlab/Vulnerability/1", fp=True)]
     triage_results = [
         TriageResult(
@@ -113,8 +122,16 @@ def test_resolve_dismiss_comment_includes_run_id_and_sanitized_excerpt(mock_sess
             latency_seconds=1.0,
         )
     ]
-    decisions = orch.partition(vulns, triage_results)
-    assert decisions[0].action == PartitionAction.DISMISS_AS_FP
+    # Build the DISMISS_AS_FP decision manually (bypassing partition which
+    # would route this to HUMAN_REVIEW under mode=never).
+    decisions = [
+        PartitionDecision(
+            vuln_gid=vulns[0].gid,
+            action=PartitionAction.DISMISS_AS_FP,
+            batch_key=None,
+            reason="test: direct dismiss path",
+        )
+    ]
 
     orch.resolve(vulns, decisions, triage_results, project_id=42, run_id="testrun-XYZ")
 
