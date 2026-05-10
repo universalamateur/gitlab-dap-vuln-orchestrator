@@ -3,4 +3,4 @@
 See SPEC.md for the canonical design.
 """
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
