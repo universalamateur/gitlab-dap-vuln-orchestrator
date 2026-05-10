@@ -51,6 +51,7 @@ query SASTVulns(
         reportType
         falsePositive
         detectedAt
+        webUrl
         primaryIdentifier { externalType externalId name url }
         identifiers { externalType externalId name url }
         scanner { name vendor externalId }

@@ -58,7 +58,12 @@ def _build_context(cfg: Config) -> OrchestratorContext:
         )
         sys.exit(5)
 
-    client = GitlabClient(host=cfg.gitlab_host, token=token, timeout=cfg.http_timeout_seconds)
+    client = GitlabClient(
+        host=cfg.gitlab_host,
+        token=token,
+        timeout=cfg.http_timeout_seconds,
+        max_attempts=cfg.retry_attempts,
+    )
 
     # Use the client's session so detect() goes through the same Session
     # (not the underlying httpx). Note: detect() uses retry_request internally

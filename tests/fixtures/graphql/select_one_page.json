@@ -13,6 +13,7 @@
             "reportType": "SAST",
             "falsePositive": false,
             "detectedAt": "2026-05-01T00:00:00Z",
+            "webUrl": "https://gitlab.com/group/proj/-/security/vulnerabilities/1",
             "primaryIdentifier": { "externalType": "cwe", "externalId": "89", "name": "CWE-89", "url": null },
             "identifiers": [{ "externalType": "cwe", "externalId": "89", "name": "CWE-89", "url": null }],
             "scanner": { "name": "Semgrep", "vendor": "GitLab", "externalId": "semgrep" },

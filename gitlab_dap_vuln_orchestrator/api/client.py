@@ -25,6 +25,7 @@ class GitlabClient:
         token: str,
         session: requests.Session | None = None,
         timeout: int = 30,
+        max_attempts: int = 3,
     ) -> None:
         if not host.startswith("https://"):
             raise ValueError(
@@ -34,6 +35,7 @@ class GitlabClient:
         self.host = host.rstrip("/")
         self._token = token
         self._timeout = timeout
+        self._max_attempts = max_attempts
         self.rate_limit = RateLimit()
         self._session = session or self._build_session()
 
@@ -66,7 +68,7 @@ class GitlabClient:
                 timeout=self._timeout,
             )
 
-        resp = retry_request(call)
+        resp = retry_request(call, max_attempts=self._max_attempts)
         self.rate_limit.observe(resp)
         if resp.status_code != 200:
             raise RuntimeError(f"GraphQL HTTP {resp.status_code}: {resp.text[:500]}")
@@ -83,7 +85,7 @@ class GitlabClient:
         def call() -> requests.Response:
             return self._session.get(url, headers=self._headers(), timeout=self._timeout)
 
-        resp = retry_request(call)
+        resp = retry_request(call, max_attempts=self._max_attempts)
         self.rate_limit.observe(resp)
         return resp
 
@@ -101,7 +103,7 @@ class GitlabClient:
                 url, headers=self._headers(), json=json, timeout=self._timeout
             )
 
-        resp = retry_request(call)
+        resp = retry_request(call, max_attempts=self._max_attempts)
         self.rate_limit.observe(resp)
         return resp
 
@@ -118,6 +120,6 @@ class GitlabClient:
                 url, headers=self._headers(), json=json, timeout=self._timeout
             )
 
-        resp = retry_request(call)
+        resp = retry_request(call, max_attempts=self._max_attempts)
         self.rate_limit.observe(resp)
         return resp

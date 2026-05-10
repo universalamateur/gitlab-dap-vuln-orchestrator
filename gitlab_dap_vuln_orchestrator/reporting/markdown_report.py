@@ -124,11 +124,22 @@ def _render_per_vuln_outcomes(record: RunRecord) -> list[str]:
         cls_label = _classification_label(t.classification if t else None)
         action_label = _action_label(d.action) if d else "—"
         artifact = (o.artifact_url if (o and o.artifact_url) else "—") if o else "—"
+        # B4: render vuln as a clickable Markdown link to the GitLab UI.
+        # Short label = numeric tail of the GID (e.g. "1234" from
+        # "gid://gitlab/Vulnerability/1234"). URL is GitLab-origin trusted.
+        short_id = v.gid.rsplit("/", 1)[-1]
+        if v.web_url:
+            vuln_cell = (
+                f"[{sanitize_for_markdown(short_id, max_len=_TABLE_CELL_LEN)}]"
+                f"({v.web_url})"
+            )
+        else:
+            vuln_cell = sanitize_for_markdown(v.gid, max_len=_TABLE_CELL_LEN)
         rows.append(
             f"| {i} "
             f"| {sanitize_for_markdown(v.severity, max_len=_TABLE_CELL_LEN)} "
             f"| {sanitize_for_markdown(v.primary_cwe or '—', max_len=_TABLE_CELL_LEN)} "
-            f"| {sanitize_for_markdown(v.gid, max_len=_TABLE_CELL_LEN)} "
+            f"| {vuln_cell} "
             f"| {cls_label} "
             f"| {action_label} "
             f"| {sanitize_for_markdown(artifact, max_len=_TABLE_CELL_LEN)} |"

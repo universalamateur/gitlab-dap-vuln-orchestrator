@@ -45,6 +45,7 @@ def sample_record() -> RunRecord:
             scanner_name="Semgrep",
             has_linked_issue=False,
             has_linked_mr=False,
+            web_url="https://gitlab.com/group/proj/-/security/vulnerabilities/1",
         ),
     ]
     triage = [
@@ -133,6 +134,35 @@ def test_markdown_render_per_vuln_table_present(sample_record):
     assert "https://x/issues/7" in out
 
 
+def test_markdown_render_vuln_cell_is_clickable_link(sample_record):
+    """B4: per-vuln Vuln cell renders as a Markdown link when web_url is set."""
+    out = render_markdown(sample_record)
+    # The numeric short ID is "1" and the URL is from the fixture.
+    assert "[1](https://gitlab.com/group/proj/-/security/vulnerabilities/1)" in out
+
+
+def test_markdown_render_vuln_cell_fallback_when_no_web_url(sample_record):
+    """B4: when web_url is empty, falls back to sanitized GID string."""
+    sample_record.vulns[0] = Vulnerability(
+        gid="gid://gitlab/Vulnerability/1",
+        title="SQLi",
+        severity="CRITICAL",
+        state="DETECTED",
+        report_type="SAST",
+        false_positive_flag=False,
+        location_file="app/users.rb",
+        location_start_line="42",
+        primary_cwe="CWE-89",
+        scanner_name="Semgrep",
+        has_linked_issue=False,
+        has_linked_mr=False,
+        web_url="",  # no URL
+    )
+    out = render_markdown(sample_record)
+    # Falls back to gid string, no link syntax.
+    assert "gid://gitlab/Vulnerability/1" in out
+
+
 def test_markdown_render_validation_section(sample_record):
     out = render_markdown(sample_record)
     assert "## Validation" in out
@@ -211,6 +241,7 @@ def test_markdown_render_strips_attacker_controlled_link_in_title(sample_record)
         scanner_name="S",
         has_linked_issue=False,
         has_linked_mr=False,
+        web_url="https://gitlab.com/group/proj/-/security/vulnerabilities/1",
     )
     out = render_markdown(record)
     assert "javascript:" not in out.lower()
