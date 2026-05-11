@@ -2,6 +2,14 @@
 
 See SPEC.md §7 for the search-path resolution and precedence rules.
 The token (PAT) NEVER lives in any config file — only env GL_PAT.
+
+v0.2 M3 adds the `auto_dismiss_fp` YAML block: a config-only attestation
+gate that activates auto-dismiss of DAP-flagged false positives. SOX §404
+documented-change-management + EU AI Act Art. 14 human-oversight gates are
+encoded as a four-field attestation triple (`attestation_ref`, `attested_by`,
+`attested_at`, plus the `threshold`). The legacy `auto_dismiss` field is kept
+for backward compat with v0.1.x configs (must be "never"); the new gate
+controls behavior in v0.2.
 """
 from __future__ import annotations
 
@@ -14,12 +22,57 @@ from typing import Any
 
 import yaml
 
-# A loaded config value matching this regex is a leaked GitLab PAT.
-# Format: glpat- followed by 20+ chars of [A-Za-z0-9_-].
-_TOKEN_VALUE_RE = re.compile(r"glpat-[A-Za-z0-9_-]{20,}")
+# Attestation fields required when `auto_dismiss_fp.mode == "attested"`.
+_ATTESTATION_REQUIRED_FIELDS = ("attestation_ref", "attested_by", "attested_at")
+# v0.2 M3 reviewer-compliance finding #7: raise the floor from 0.5 → 0.7. The
+# SOX-attested auto-dismiss path is an ICFR-relevant automated control; "0.5"
+# is a coin flip and below diligence standards a Big-4 auditor expects. The
+# default remains 0.9 (operator can lower to 0.7 if their attestation
+# justifies it).
+_MIN_FP_DISMISS_THRESHOLD = 0.7
+_DEFAULT_FP_DISMISS_THRESHOLD = 0.9
+
+# A loaded config value matching this regex is a leaked GitLab token. Covers
+# personal access tokens (glpat-), CI/CD bot tokens (glcbt-), pipeline trigger
+# tokens (glptt-), and OAuth JWTs (eyJ-prefixed). Widened in v0.2.0-alpha1 per
+# reviewer-appsec finding #12 for parity with the runtime PII-redaction set.
+_TOKEN_VALUE_RE = re.compile(r"(?:glpat-|glcbt-|glptt-|eyJ)[A-Za-z0-9_\-.]{20,}")
+
+# Accepted URI shapes for the SOX-attestation reference. The orchestrator
+# rejects free-text values at config-load so a Confluence page or shell-quoted
+# note cannot satisfy the documented-change-management requirement.
+_ATTESTATION_URI_RE = re.compile(r"^(https?|jira|gitlab|file):", re.IGNORECASE)
+_ATTESTATION_REF_MAX_LEN = 200
 
 # Any of these key names indicates a misplaced secret.
 _TOKEN_KEY_NAMES = frozenset({"token", "pat", "gl_pat", "private_token"})
+
+
+@dataclass
+class AutoDismissFP:
+    """v0.2 M3 auto-dismiss-FP attestation block.
+
+    `mode == "never"` (default) routes DAP-flagged FPs to HUMAN_REVIEW; the
+    operator dismisses manually in the UI. `mode == "attested"` activates
+    automatic `vulnerabilityDismiss(dismissalReason: FALSE_POSITIVE)` for any
+    vuln whose `latestFlag.confidenceScore >= threshold`, gated on the three
+    attestation fields. The `attestation_ref` value gets embedded verbatim in
+    every state-mutation comment (see `domain/audit.py`) so an auditor can
+    reconstruct the decision chain from GitLab state alone (SPEC §3.6
+    dual-storage + SOX §404 ICFR audit-trail evidence).
+
+    The orchestrator additionally verifies at config-load that the
+    `attested_by` username does NOT equal the PAT-bound user (SOC 2 CC6.3
+    separation-of-duties; see `DAP-AUTH-CONSTRAINTS.md` §3.8.1). That check
+    lives in `cli.py::_build_context` because it needs a working GitLab
+    client to read `/api/v4/user`.
+    """
+
+    mode: str = "never"  # or "attested"
+    attestation_ref: str = ""
+    attested_by: str = ""
+    attested_at: str = ""
+    threshold: float = _DEFAULT_FP_DISMISS_THRESHOLD
 
 
 @dataclass
@@ -33,11 +86,18 @@ class Config:
     max_vulns: int = 100
 
     flow_definition: str = "sast_fp_detection/v1"
-    poll_timeout_seconds: int = 120
+    poll_timeout_seconds: int = 300
     max_concurrent_flows: int = 3
     agent_privileges_set: str = "standard"
 
+    # v0.1.x legacy field; kept for backward compat. v0.2's behavioral knob
+    # is `auto_dismiss_fp` below. `auto_dismiss` MUST remain "never" — the
+    # validator rejects any other value.
     auto_dismiss: str = "never"
+    auto_dismiss_fp: AutoDismissFP = field(default_factory=AutoDismissFP)
+    # v0.2 M1: lifecycle phase scope. M6 will fan run() across phases when
+    # phase == "all"; today "all" maps to the fp-only filter and emits a WARN.
+    phase: str = "all"
     confidence_markers: list[str] = field(
         default_factory=lambda: [
             "false positive with high confidence",
@@ -144,6 +204,7 @@ def _validate_config(cfg: Config) -> None:
             f"Config error: auto_dismiss={cfg.auto_dismiss!r} is not supported in v0.1.x. "
             "Only 'never' is allowed. conservative + aggressive land in v0.2."
         )
+    _validate_auto_dismiss_fp(cfg.auto_dismiss_fp)
     if cfg.issue_grouping not in ("file",):
         _bail(
             f"Config error: issue_grouping={cfg.issue_grouping!r} is not supported in v0.1.x. "
@@ -155,6 +216,69 @@ def _validate_config(cfg: Config) -> None:
             "Leave it at the default (5) or omit it from config. "
             "Enforcement lands in v0.2."
         )
+
+
+def _validate_auto_dismiss_fp(adf: AutoDismissFP) -> None:
+    """Enforce the v0.2 M3 attestation gate at config load (SPEC §3.7).
+
+    - `mode` must be "never" or "attested".
+    - When `mode == "attested"`, `attestation_ref` + `attested_by` +
+      `attested_at` must all be non-empty (exit 5, naming the missing field).
+    - `threshold` must be >= 0.5 (refuses any lower value, even for
+      mode=never, because the value is otherwise silently ignored).
+    """
+    if adf.mode not in ("never", "attested"):
+        _bail(
+            f"Config error: auto_dismiss_fp.mode={adf.mode!r} is not supported. "
+            "Allowed: 'never' (default; HUMAN_REVIEW) or 'attested' (auto-dismiss "
+            "with SOX/SOC2 attestation gate)."
+        )
+    if adf.threshold < _MIN_FP_DISMISS_THRESHOLD:
+        floor_pct = int(_MIN_FP_DISMISS_THRESHOLD * 100)
+        _bail(
+            f"Config error: auto_dismiss_fp.threshold={adf.threshold} is below "
+            f"the minimum {_MIN_FP_DISMISS_THRESHOLD}. The orchestrator refuses "
+            f"to dismiss vulns below {floor_pct}% DAP confidence."
+        )
+    if adf.mode == "attested":
+        for field_name in _ATTESTATION_REQUIRED_FIELDS:
+            value = getattr(adf, field_name)
+            if not (value or "").strip():
+                _bail(
+                    f"Config error: auto_dismiss_fp.{field_name} is required "
+                    "when mode=attested (SOX §404 / EU AI Act Art. 14 "
+                    "documented-change-management)."
+                )
+        # Reviewer-Privacy finding #4: reject email-shape `attested_by` so
+        # the field stays a username/role-identifier rather than carrying
+        # an email address into every state-mutation comment.
+        if "@" in adf.attested_by:
+            _bail(
+                "Config error: auto_dismiss_fp.attested_by must be a "
+                "username or role identifier — email addresses are rejected "
+                "to minimize the personal-data footprint of every audit "
+                "comment (GDPR Art. 5(c) data-minimization)."
+            )
+        # Reviewer-Compliance finding #9 + reviewer-AppSec finding #3:
+        # attestation_ref must resolve to a ticket-system / change-management
+        # URI (not a Confluence page or shell-quoted note) and be length-capped
+        # to avoid embedding multi-KB strings in every audit comment.
+        ref = adf.attestation_ref.strip()
+        if len(ref) > _ATTESTATION_REF_MAX_LEN:
+            _bail(
+                f"Config error: auto_dismiss_fp.attestation_ref length "
+                f"{len(ref)} exceeds {_ATTESTATION_REF_MAX_LEN} chars. The "
+                "field is embedded verbatim in every audit comment; keep "
+                "it short and link out from the ticket system if needed."
+            )
+        if not _ATTESTATION_URI_RE.match(ref):
+            _bail(
+                "Config error: auto_dismiss_fp.attestation_ref must be a URI "
+                "(http://, https://, jira:, gitlab:, file://). Free-text "
+                "values (Confluence page titles, shell-quoted notes) are "
+                "rejected — SOX §404 / SOC 2 CC6.3 expect a resolvable "
+                "change-management reference."
+            )
 
 
 def load_config(explicit_path: str | None = None) -> Config:
@@ -206,6 +330,15 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
         cfg.auto_dismiss = str(p["auto_dismiss"])
     if "confidence_markers" in p:
         cfg.confidence_markers = list(p["confidence_markers"])
+    adf = p.get("auto_dismiss_fp") or {}
+    if adf:
+        cfg.auto_dismiss_fp = AutoDismissFP(
+            mode=str(adf.get("mode", "never")),
+            attestation_ref=str(adf.get("attestation_ref") or ""),
+            attested_by=str(adf.get("attested_by") or ""),
+            attested_at=str(adf.get("attested_at") or ""),
+            threshold=float(adf.get("threshold", _DEFAULT_FP_DISMISS_THRESHOLD)),
+        )
 
     r = data.get("resolve") or {}
     if "issue_grouping" in r:

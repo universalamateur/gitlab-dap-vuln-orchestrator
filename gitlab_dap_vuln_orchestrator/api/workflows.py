@@ -22,12 +22,22 @@ class WorkflowTrigger:
     def trigger_sast_fp(self, vuln_gid: str, *, project_id: int) -> dict:
         """Trigger the sast_fp_detection/v1 foundational flow on one vulnerability.
 
+        `goal` is the vulnerability's NUMERIC ID as a string, not the GID. The
+        DAP workflow controller calls `Vulnerability.find_by_id(goal)` for event
+        tracking + flow execution, so GIDs (`gid://gitlab/Vulnerability/123`)
+        do not parse and the resulting workflow runs against a null vuln —
+        which is why earlier orchestrator runs got 201 but `Vulnerability.latestFlag`
+        never populated. Source: `ee/lib/api/ai/duo_workflows/workflows.rb`
+        and the bulk-fp-trigger reference (`trigger_fp.py`).
+
         Returns the parsed JSON body of the workflow record (id, session_url, ...).
         Raises RuntimeError on HTTP >= 400.
         """
+        # Extract numeric tail from the GID.
+        numeric_id = vuln_gid.rsplit("/", 1)[-1]
         body = {
             "project_id": project_id,
-            "goal": vuln_gid,
+            "goal": numeric_id,
             "workflow_definition": "sast_fp_detection/v1",
             "start_workflow": True,
             "agent_privileges": self.privileges,

@@ -231,3 +231,163 @@ def test_token_key_named_gl_pat_exits_5(tmp_path):
     with pytest.raises(SystemExit) as exc_info:
         load_config(str(cfg_path))
     assert exc_info.value.code == 5
+
+
+# ----------------------------------------------------------------------
+# v0.2 M3: auto_dismiss_fp attestation block validation
+# ----------------------------------------------------------------------
+
+
+def test_auto_dismiss_fp_defaults_to_never(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cfg = load_config()
+    assert cfg.auto_dismiss_fp.mode == "never"
+    assert cfg.auto_dismiss_fp.threshold == 0.9
+    assert cfg.auto_dismiss_fp.attestation_ref == ""
+
+
+def test_auto_dismiss_fp_attested_with_all_fields_validates(tmp_path):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "good_attestation.yml",
+        """
+partition:
+  auto_dismiss_fp:
+    mode: attested
+    attestation_ref: "https://example.com/sox-Q2-2026"
+    attested_by: "compliance-officer-jane"
+    attested_at: "2026-05-15T10:00:00Z"
+    threshold: 0.85
+""".strip(),
+    )
+    cfg = load_config(str(cfg_path))
+    assert cfg.auto_dismiss_fp.mode == "attested"
+    assert cfg.auto_dismiss_fp.attestation_ref == "https://example.com/sox-Q2-2026"
+    assert cfg.auto_dismiss_fp.attested_by == "compliance-officer-jane"
+    assert cfg.auto_dismiss_fp.attested_at == "2026-05-15T10:00:00Z"
+    assert cfg.auto_dismiss_fp.threshold == 0.85
+
+
+def test_auto_dismiss_fp_unknown_mode_exits_5(tmp_path):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "unknown_mode.yml",
+        "partition:\n  auto_dismiss_fp:\n    mode: aggressive\n",
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
+
+
+def test_auto_dismiss_fp_attested_missing_ref_exits_5(tmp_path):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "missing_ref.yml",
+        """
+partition:
+  auto_dismiss_fp:
+    mode: attested
+    attested_by: jane
+    attested_at: "2026-05-15T10:00:00Z"
+""".strip(),
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
+
+
+def test_auto_dismiss_fp_attested_missing_attested_by_exits_5(tmp_path):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "missing_by.yml",
+        """
+partition:
+  auto_dismiss_fp:
+    mode: attested
+    attestation_ref: "https://x/y"
+    attested_at: "2026-05-15T10:00:00Z"
+""".strip(),
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
+
+
+def test_auto_dismiss_fp_attested_missing_attested_at_exits_5(tmp_path):
+    cfg_path = _write_yaml(
+        tmp_path,
+        "missing_at.yml",
+        """
+partition:
+  auto_dismiss_fp:
+    mode: attested
+    attestation_ref: "https://x/y"
+    attested_by: jane
+""".strip(),
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
+
+
+def test_auto_dismiss_fp_threshold_below_minimum_exits_5(tmp_path):
+    """Reviewer-Compliance finding #7: threshold floor was raised 0.5 → 0.7."""
+    cfg_path = _write_yaml(
+        tmp_path,
+        "low_threshold.yml",
+        "partition:\n  auto_dismiss_fp:\n    threshold: 0.65\n",
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
+
+
+def test_auto_dismiss_fp_threshold_at_minimum_passes(tmp_path):
+    """threshold == 0.7 (the new floor) is acceptable for mode=never."""
+    cfg_path = _write_yaml(
+        tmp_path,
+        "min_threshold.yml",
+        "partition:\n  auto_dismiss_fp:\n    threshold: 0.7\n",
+    )
+    cfg = load_config(str(cfg_path))
+    assert cfg.auto_dismiss_fp.threshold == 0.7
+
+
+def test_auto_dismiss_fp_email_shape_attested_by_exits_5(tmp_path):
+    """Reviewer-Privacy finding #4: email-shape attested_by is rejected to
+    minimize the personal-data footprint of every audit comment."""
+    cfg_path = _write_yaml(
+        tmp_path,
+        "email_attested_by.yml",
+        """
+partition:
+  auto_dismiss_fp:
+    mode: attested
+    attestation_ref: "https://x/y"
+    attested_by: "jane.doe@example.com"
+    attested_at: "2026-05-15T10:00:00Z"
+""".strip(),
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
+
+
+def test_auto_dismiss_fp_empty_attestation_field_treated_as_missing(tmp_path):
+    """Whitespace-only attestation_ref counts as missing (strip-then-check)."""
+    cfg_path = _write_yaml(
+        tmp_path,
+        "whitespace_ref.yml",
+        """
+partition:
+  auto_dismiss_fp:
+    mode: attested
+    attestation_ref: "   "
+    attested_by: jane
+    attested_at: "2026-05-15T10:00:00Z"
+""".strip(),
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5

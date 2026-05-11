@@ -72,7 +72,10 @@ def test_orchestrator_context_defaults():
     assert ctx.report_types == ["SAST"]
     assert ctx.max_vulns == 100
     assert ctx.dap_concurrency == 3
-    assert ctx.poll_timeout_seconds == 120  # E2 explicitly required
+    # v0.1.4 bumped default from 120s to 300s. Live test 2026-05-10 showed
+    # 40% of vulns flagged AFTER the 120s timeout when running with
+    # dap_concurrency=3 under typical Dedicated DAP backend load.
+    assert ctx.poll_timeout_seconds == 300
     assert ctx.auto_dismiss_mode == "never"  # SPEC §1 default
 
 
@@ -170,3 +173,105 @@ def test_select_walks_two_pages_with_cursor(mock_session):
     # Second call's `after` variable must equal the page1 endCursor.
     second_call_vars = mock_session.post.call_args_list[1].kwargs["json"]["variables"]
     assert second_call_vars["after"] == "eyJpZCI6IjEwMDAifQ=="
+
+
+# ----------------------------------------------------------------------
+# v0.2 M1: phase-aware select filters
+# ----------------------------------------------------------------------
+
+
+def _ctx_with_phase(mock_session, phase: str) -> OrchestratorContext:
+    client = GitlabClient(host="https://gitlab.com", token="t", session=mock_session)
+    version = GitlabVersion(
+        major=18, minor=10, patch=5, raw="18.10.5",
+        deployment=Deployment.DEDICATED,
+        capabilities=Capabilities(supports_aiaction_resolve=False),
+    )
+    return OrchestratorContext(
+        client=client, version=version, project_path="g/p", max_vulns=10, phase=phase,
+    )
+
+
+def _empty_page() -> MagicMock:
+    resp = MagicMock(status_code=200)
+    resp.headers = {}
+    resp.json.return_value = {
+        "data": {
+            "project": {
+                "id": "gid://gitlab/Project/100",
+                "vulnerabilities": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": [],
+                },
+            }
+        }
+    }
+    return resp
+
+
+def test_select_fp_only_phase_passes_detected_filter(mock_session):
+    """phase=fp-only → state=[DETECTED], hasIssues=false, hasMergeRequest=false."""
+    mock_session.post.return_value = _empty_page()
+    Orchestrator(_ctx_with_phase(mock_session, "fp-only")).select()
+    assert mock_session.post.call_count == 1
+    variables = mock_session.post.call_args.kwargs["json"]["variables"]
+    assert variables["state"] == ["DETECTED"]
+    assert variables["hasIssues"] is False
+    assert variables["hasMergeRequest"] is False
+
+
+def test_select_remediate_phase_passes_confirmed_filter(mock_session):
+    """phase=remediate → state=[CONFIRMED], hasIssues=false, hasMergeRequest=false."""
+    mock_session.post.return_value = _empty_page()
+    Orchestrator(_ctx_with_phase(mock_session, "remediate")).select()
+    assert mock_session.post.call_count == 1
+    variables = mock_session.post.call_args.kwargs["json"]["variables"]
+    assert variables["state"] == ["CONFIRMED"]
+    assert variables["hasIssues"] is False
+    assert variables["hasMergeRequest"] is False
+
+
+def test_select_resolve_phase_drops_has_issues_and_mr_filters(mock_session):
+    """phase=resolve sweeps CONFIRMED vulns for `resolvedOnDefaultBranch=true`
+    candidates; presence of issues / MRs is not a partition criterion here."""
+    mock_session.post.return_value = _empty_page()
+    Orchestrator(_ctx_with_phase(mock_session, "resolve")).select()
+    assert mock_session.post.call_count == 1
+    variables = mock_session.post.call_args.kwargs["json"]["variables"]
+    assert variables["state"] == ["CONFIRMED"]
+    assert variables["hasIssues"] is None
+    assert variables["hasMergeRequest"] is None
+
+
+def test_select_all_phase_defaults_to_fp_filter(mock_session):
+    """phase=all (default) maps to the FP filter for this single-select call.
+    TODO(M6): rewrite when run() fans select() across phases — this assertion
+    will then need to flip to a multi-call shape."""
+    mock_session.post.return_value = _empty_page()
+    Orchestrator(_ctx_with_phase(mock_session, "all")).select()
+    assert mock_session.post.call_count == 1
+    variables = mock_session.post.call_args.kwargs["json"]["variables"]
+    assert variables["state"] == ["DETECTED"]
+    assert variables["hasIssues"] is False
+    assert variables["hasMergeRequest"] is False
+
+
+def test_select_unknown_phase_falls_back_to_all_filter(mock_session, caplog):
+    """A typo / future phase string should not crash; falls back to `all`'s
+    DETECTED filter AND logs a WARN naming the supported phases."""
+    import logging
+
+    mock_session.post.return_value = _empty_page()
+    with caplog.at_level(logging.WARNING):
+        Orchestrator(
+            _ctx_with_phase(mock_session, "future-phase-not-yet-defined")
+        ).select()
+    variables = mock_session.post.call_args.kwargs["json"]["variables"]
+    assert variables["state"] == ["DETECTED"]
+    assert variables["hasIssues"] is False
+    assert variables["hasMergeRequest"] is False
+    assert any(
+        "Unknown --phase" in record.message
+        and "future-phase-not-yet-defined" in record.message
+        for record in caplog.records
+    )

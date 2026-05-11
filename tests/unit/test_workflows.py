@@ -24,7 +24,9 @@ def test_trigger_sast_fp_posts_correct_body(mock_session):
     assert body["pre_approved_agent_privileges"] == [1, 2, 3, 4, 5]
     assert body["environment"] == "web"
     assert body["project_id"] == 42
-    assert body["goal"] == "gid://gitlab/Vulnerability/1"
+    # `goal` must be the NUMERIC id, not the GID. The DAP controller calls
+    # Vulnerability.find_by_id(goal); GIDs don't parse.
+    assert body["goal"] == "1"
     assert body["start_workflow"] is True
     # Errata E1: trigger goes through client.rest_post, which calls
     # client._session.post with the full URL.

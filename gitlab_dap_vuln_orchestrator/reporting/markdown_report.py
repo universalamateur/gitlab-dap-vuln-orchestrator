@@ -8,7 +8,7 @@ from collections import Counter
 from typing import TYPE_CHECKING
 
 from ..domain import Classification, PartitionAction, ResolutionKind
-from ..domain.sanitize import sanitize_for_markdown
+from ..domain.sanitize import redact_pii_patterns, sanitize_for_markdown
 
 if TYPE_CHECKING:
     from ..orchestrator import RunRecord
@@ -22,22 +22,42 @@ def _classification_label(c: Classification | None) -> str:
     return c.value if c is not None else "—"
 
 
+_ACTION_LABELS = {
+    PartitionAction.DISMISS_AS_FP: "Auto-dismissed (FP)",
+    PartitionAction.CREATE_ISSUE: "Issue created",
+    PartitionAction.TRIGGER_RESOLVE: "Trigger resolve (V2)",
+    PartitionAction.HUMAN_REVIEW: "Human review",
+    PartitionAction.DISMISS_VIA_FP_FLAG: "Auto-dismissed (FP flag)",
+    PartitionAction.CONFIRM_AND_REMEDIATE: "Confirmed + remediate",
+    PartitionAction.RESOLVE_DETECTED_GONE: "Resolved (no longer detected)",
+}
+
+_KIND_LABELS = {
+    ResolutionKind.DISMISSED: "Dismissed",
+    ResolutionKind.ISSUE_LINKED: "Issue created",
+    ResolutionKind.MR_CREATED: "MR created",
+    ResolutionKind.HUMAN_DEFERRED: "Human review",
+    ResolutionKind.CONFIRMED: "Confirmed",
+    ResolutionKind.RESOLVED: "Resolved",
+    ResolutionKind.DISMISS_FAILED_PERMISSION: "Dismiss failed (permission)",
+    ResolutionKind.CONFIRM_FAILED_PERMISSION: "Confirm failed (permission)",
+    ResolutionKind.RESOLVE_FAILED_PERMISSION: "Resolve failed (permission)",
+}
+
+
 def _action_label(a: PartitionAction) -> str:
-    return {
-        PartitionAction.DISMISS_AS_FP: "Auto-dismissed (FP)",
-        PartitionAction.CREATE_ISSUE: "Issue created",
-        PartitionAction.TRIGGER_RESOLVE: "Trigger resolve (V2)",
-        PartitionAction.HUMAN_REVIEW: "Human review",
-    }[a]
+    return _ACTION_LABELS.get(a, a.value)
 
 
 def _kind_label(k: ResolutionKind) -> str:
-    return {
-        ResolutionKind.DISMISSED: "Dismissed",
-        ResolutionKind.ISSUE_LINKED: "Issue created",
-        ResolutionKind.MR_CREATED: "MR created",
-        ResolutionKind.HUMAN_DEFERRED: "Human review",
-    }[k]
+    return _KIND_LABELS.get(k, k.value)
+
+
+# Allowed URL schemes for embedding `Vulnerability.webUrl` as a Markdown link
+# target. Reviewer-AppSec finding #1: webUrl is a GraphQL string field, not
+# orchestrator-validated; a malicious or misconfigured tenant could return a
+# `javascript:` / `data:` / `file:` value that renders as a dangerous link.
+_SAFE_WEB_URL_RE = __import__("re").compile(r"^https?://", __import__("re").IGNORECASE)
 
 
 def render_markdown(record: RunRecord) -> str:
@@ -128,7 +148,7 @@ def _render_per_vuln_outcomes(record: RunRecord) -> list[str]:
         # Short label = numeric tail of the GID (e.g. "1234" from
         # "gid://gitlab/Vulnerability/1234"). URL is GitLab-origin trusted.
         short_id = v.gid.rsplit("/", 1)[-1]
-        if v.web_url:
+        if v.web_url and _SAFE_WEB_URL_RE.match(v.web_url):
             vuln_cell = (
                 f"[{sanitize_for_markdown(short_id, max_len=_TABLE_CELL_LEN)}]"
                 f"({v.web_url})"
@@ -185,7 +205,14 @@ def _render_reasoning_excerpts(record: RunRecord) -> list[str]:
         "",
     ]
     for t in record.triage:
-        excerpt = sanitize_for_markdown(t.reasoning_text, max_len=_REASONING_EXCERPT_LEN)
+        # Reviewer-Privacy finding #1: the .md tier advertises "no
+        # PII-classed content" in `dap-fp-flow-behavior.md` §10.2. The LLM
+        # rationale can quote source-code excerpts containing emails /
+        # bearer tokens / cookies / national IDs. Apply the PII redaction
+        # set BEFORE the Markdown sanitize step so the Reporter+-visible
+        # CI artifact matches the §10.2 contract.
+        redacted = redact_pii_patterns(t.reasoning_text)
+        excerpt = sanitize_for_markdown(redacted, max_len=_REASONING_EXCERPT_LEN)
         if not excerpt:
             excerpt = "(no reasoning text returned)"
         gid_safe = sanitize_for_markdown(t.vuln_gid, max_len=_TABLE_CELL_LEN)

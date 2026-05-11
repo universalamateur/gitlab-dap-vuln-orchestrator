@@ -45,6 +45,16 @@ class GitlabClient:
         s.mount("https://", adapter)
         return s
 
+    @property
+    def session(self) -> requests.Session:
+        """Read-only handle to the underlying pooled `requests.Session`.
+
+        Exposed in v0.2.0-alpha1 (reviewer-peer-dev finding #8) so callers
+        that need the raw session (e.g. `api.version.detect`) stop reaching
+        into the private `client._session` attribute.
+        """
+        return self._session
+
     def _headers(self) -> dict[str, str]:
         return {
             "PRIVATE-TOKEN": self._token,
@@ -106,6 +116,28 @@ class GitlabClient:
         resp = retry_request(call, max_attempts=self._max_attempts)
         self.rate_limit.observe(resp)
         return resp
+
+    def current_user(self) -> dict:
+        """Return the PAT-bound `/api/v4/user` payload.
+
+        Used by the v0.2 M3 separation-of-duties check (see DAP-AUTH-CONSTRAINTS
+        §3.8.1): when `auto_dismiss_fp.mode == "attested"`, the
+        `attested_by` username MUST NOT equal `current_user.username`.
+
+        Raises RuntimeError on non-200 (the caller decides whether to exit-3,
+        exit-5, or surface as a config error).
+        """
+        resp = self.rest_get("/api/v4/user")
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"/api/v4/user lookup failed: HTTP {resp.status_code}"
+            )
+        body = resp.json()
+        if not isinstance(body, dict):
+            raise RuntimeError(
+                f"/api/v4/user returned unexpected payload type: {type(body).__name__}"
+            )
+        return body
 
     def rest_put(self, path: str, *, json: dict) -> requests.Response:
         """Plain REST PUT (used by Stage 4 issue title (k of N) renames).

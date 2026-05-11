@@ -6,7 +6,9 @@ Markdown or written back via mutations. See SPEC.md §3.6.
 from __future__ import annotations
 
 from gitlab_dap_vuln_orchestrator.domain.sanitize import (
+    redact_pii_patterns,
     sanitize_for_markdown,
+    sanitize_for_single_field,
     sanitize_title,
 )
 
@@ -108,3 +110,66 @@ def test_sanitize_title_inherits_link_bypass_fixes():
     out = sanitize_title("[a[b](x)](javascript:alert)", max_len=200)
     assert "javascript" not in out.lower()
     assert "[" not in out
+
+
+# ----------------------------------------------------------------------
+# v0.2 M3 review corrections: PII redaction + single-field sanitizer
+# ----------------------------------------------------------------------
+
+
+def test_redact_pii_emails():
+    out = redact_pii_patterns("contact jane.doe@example.com for details")
+    assert "jane.doe@example.com" not in out
+    assert "[email-redacted]" in out
+
+
+def test_redact_pii_gitlab_pat():
+    out = redact_pii_patterns("token=gl" "pat-1234567890abcdefghij is valid")
+    assert "gl" "pat-1234567890abcdefghij" not in out
+    assert "[REDACTED]" in out
+
+
+def test_redact_pii_authorization_header():
+    out = redact_pii_patterns("Authorization: Bearer eyJabc123def456 was used")
+    assert "eyJabc123def456" not in out
+    # Either Authorization is replaced wholesale (header pattern), or the
+    # bearer-prefix pattern caught the eyJ separately.
+    assert "[REDACTED]" in out
+
+
+def test_redact_pii_cookie_header():
+    out = redact_pii_patterns("Cookie: session=abc123def456 was set")
+    assert "session=abc123def456" not in out
+    assert "[REDACTED]" in out
+
+
+def test_redact_pii_returns_empty_for_none():
+    assert redact_pii_patterns(None) == ""
+
+
+def test_sanitize_for_single_field_collapses_newlines():
+    """Reviewer-AppSec finding #1: defends 5-field audit comment against
+    `\\nattestation=forged` injection."""
+    out = sanitize_for_single_field(
+        "line one\nline two\rline three",
+        max_len=200,
+    )
+    assert "\n" not in out
+    assert "\r" not in out
+    assert "line one line two line three" in out
+
+
+def test_sanitize_for_single_field_redacts_pii():
+    out = sanitize_for_single_field(
+        "email is bad@example.com and token gl" "pat-xxxxxxxxxxxxxxxxxxxxx",
+        max_len=200,
+    )
+    assert "bad@example.com" not in out
+    assert "gl" "pat-xxxxxxxxxxxxxxxxxxxxx" not in out
+    assert "[email-redacted]" in out
+
+
+def test_sanitize_for_single_field_html_escapes():
+    out = sanitize_for_single_field("<script>x</script>", max_len=200)
+    assert "<script>" not in out
+    assert "&lt;script&gt;" in out

@@ -26,6 +26,7 @@ import requests
 from .api.client import GitlabClient
 from .api.retry import AuthError, ConnectivityError
 from .api.version import detect
+from .compliance import check_separation_of_duties
 from .config import Config, load_config
 from .orchestrator import Orchestrator, OrchestratorContext, RunRecord, _make_run_id
 from .reporting import render_json, render_markdown
@@ -68,16 +69,41 @@ def _build_context(cfg: Config) -> OrchestratorContext:
     # Use the client's session so detect() goes through the same Session
     # (and shares the rate-limit observation surface). The PAT is threaded
     # through because /api/v4/version requires authentication on GitLab.com.
-    # The deeper refactor (replace _session reach with client.detect_version)
-    # is the v0.1.x backlog item this fix continues to point at.
-    raw_session = client._session
-    version = detect(raw_session, cfg.gitlab_host, token=token)
+    version = detect(client.session, cfg.gitlab_host, token=token)
     LOG.info(
         "GitLab version detected: %s (%s); supports_aiaction_resolve=%s",
         version.raw,
         version.deployment.value,
         version.capabilities.supports_aiaction_resolve,
     )
+
+    # v0.2 M3: separation-of-duties gate. No-op when auto_dismiss_fp.mode=never.
+    # Exits 6 (SoD violation) or 5 (cannot verify identity) on failure.
+    check_separation_of_duties(cfg.auto_dismiss_fp, client)
+
+    # Reviewer-Compliance finding #2: surface the UK FCA SYSC 9.1.1R 5-year
+    # retention mismatch when auto_dismiss_fp.mode=attested is set without a
+    # records-retention override. Also emit a structured LOG.warning per
+    # reviewer-secops finding #1 so SIEM ingestion captures the ICFR-control
+    # activation event without parsing raw stderr.
+    if cfg.auto_dismiss_fp.mode == "attested":
+        LOG.warning(
+            "attested_mode_activated mode=attested attestation_ref=%s",
+            cfg.auto_dismiss_fp.attestation_ref,
+            extra={
+                "event": "attested_mode_activated",
+                "attestation_ref": cfg.auto_dismiss_fp.attestation_ref,
+            },
+        )
+        click.echo(
+            "Warning: auto_dismiss_fp.mode=attested activates ICFR-relevant "
+            "automated controls. Confirm your records-retention policy "
+            "satisfies UK FCA SYSC 9.1.1R (>= 5 years where applicable), "
+            "EU AI Act Art. 12(4) (high-risk-system logging), and NIS2 "
+            "Art. 21(3) (incident-record retention). See "
+            "docs/dap-fp-flow-behavior.md §10.2.1.",
+            err=True,
+        )
 
     return OrchestratorContext(
         client=client,
@@ -93,13 +119,25 @@ def _build_context(cfg: Config) -> OrchestratorContext:
         confidence_markers=cfg.confidence_markers,
         agent_privileges_set=cfg.agent_privileges_set,
         retry_attempts=cfg.retry_attempts,
+        auto_dismiss_fp=cfg.auto_dismiss_fp,
+        phase=cfg.phase,
     )
 
 
 def _write_reports(record: RunRecord, output_dir: Path, formats: list[str]) -> dict[str, Path]:
-    """Write JSON + Markdown to runs/<run_id>/. Returns the paths written."""
+    """Write JSON + Markdown to runs/<run_id>/. Returns the paths written.
+
+    The run-report directory is chmod 0700 per `dap-fp-flow-behavior.md`
+    §10.4 — the JSON tier carries verbatim LLM reasoning + vuln payloads;
+    Reporter-only visibility within GitLab is not enough on a shared CI
+    runner where the FS permissions can be wider than the GitLab ACL.
+    """
     target = output_dir / record.run_id
     target.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(target, 0o700)
+    except OSError as exc:
+        LOG.warning("could not chmod %s to 0700: %s", target, exc)
     written: dict[str, Path] = {}
     if "json" in formats:
         path = target / "run-report.json"
@@ -137,6 +175,13 @@ def _exit_code_for_record(record: RunRecord) -> int:
               default=None,
               help="auto_dismiss mode. Only 'never' is supported in v0.1.x. "
                    "conservative + aggressive land in v0.2.")
+@click.option("--phase", "phase",
+              type=click.Choice(["fp-only", "remediate", "resolve", "all"]),
+              default=None,
+              help="Lifecycle phase scope. fp-only: triage DETECTED vulns; "
+                   "remediate: act on CONFIRMED w/o issue; resolve: sweep "
+                   "CONFIRMED+resolvedOnDefaultBranch; all: chain all "
+                   "phases (partial until M6 — currently runs fp-only).")
 @click.option("--dap-concurrency", "dap_concurrency", type=int, default=None,
               help="Max concurrent DAP triggers. Default: 3.")
 @click.option("--verbose", is_flag=True, default=False,
@@ -151,6 +196,7 @@ def cli(
     severity: str | None,
     report_types: str | None,
     auto_dismiss: str | None,
+    phase: str | None,
     dap_concurrency: int | None,
     verbose: bool,
 ) -> None:
@@ -175,6 +221,14 @@ def cli(
         cfg.report_types = [r.strip() for r in report_types.split(",") if r.strip()]
     if auto_dismiss:
         cfg.auto_dismiss = auto_dismiss
+    if phase:
+        cfg.phase = phase
+        if phase == "all":
+            click.echo(
+                "Warning: --phase all is partial in v0.2.0-alpha1; only the "
+                "fp-only filter runs. M6 will fan select() across all phases.",
+                err=True,
+            )
     if dap_concurrency is not None:
         cfg.max_concurrent_flows = dap_concurrency
     elif os.environ.get("DAP_CONCURRENCY"):
@@ -239,6 +293,26 @@ def run_command(ctx: click.Context) -> None:
         sys.exit(6)
 
     written = _write_reports(record, output_dir, cfg.formats)
+
+    # Reviewer-SecOps finding #2: surface *_FAILED_PERMISSION outcomes prominently
+    # on stderr so the operator does not have to grep the JSON summary or
+    # run-report. Each failure-kind gets a one-line summary with the count.
+    failure_kinds = (
+        "DISMISS_FAILED_PERMISSION",
+        "CONFIRM_FAILED_PERMISSION",
+        "RESOLVE_FAILED_PERMISSION",
+    )
+    failure_counts = {
+        fk: sum(1 for o in record.outcomes if o.kind.value == fk)
+        for fk in failure_kinds
+    }
+    for fk, count in failure_counts.items():
+        if count > 0:
+            click.echo(
+                f"WARNING: {count} vuln(s) hit {fk} — the PAT user likely "
+                "lacks Maintainer+ / admin (see DAP-AUTH-CONSTRAINTS.md §3.8.1).",
+                err=True,
+            )
 
     summary = {
         "run_id": record.run_id,

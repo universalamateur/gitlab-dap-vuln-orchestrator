@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from gitlab_dap_vuln_orchestrator.api.client import GitlabClient
 from gitlab_dap_vuln_orchestrator.api.version import (
     Capabilities,
@@ -52,19 +54,25 @@ def _ctx(mock_session, *, mode: str = "never") -> OrchestratorContext:
     )
 
 
-def test_partition_then_resolve_v1_creates_issues_per_file(mock_session):
-    """TP vulns in 2 files → 2 file-grouped issues, no dismissals, no rename (n==1)."""
-    issue_resp = MagicMock(status_code=200)
-    issue_resp.headers = {}
-    issue_resp.json.return_value = {
+def test_partition_then_resolve_v1_confirms_each_tp(mock_session):
+    """v0.2 M3: 2 TP vulns → partition returns CONFIRM_AND_REMEDIATE → resolve
+    calls `vulnerabilityConfirm` per vuln → CONFIRMED outcomes. The v0.1.x
+    file-grouped CREATE_ISSUE path is M4-deferred."""
+    confirm_resp = MagicMock(status_code=200)
+    confirm_resp.headers = {}
+    confirm_resp.json.return_value = {
         "data": {
-            "vulnerabilitiesCreateIssue": {
-                "issue": {"iid": 7, "webUrl": "u", "title": "auto"},
+            "vulnerabilityConfirm": {
+                "vulnerability": {
+                    "id": "gid://gitlab/Vulnerability/1",
+                    "state": "CONFIRMED",
+                    "confirmedAt": "2026-05-11T10:00:00Z",
+                },
                 "errors": [],
             }
         }
     }
-    mock_session.post.side_effect = [issue_resp, issue_resp]  # one per file group
+    mock_session.post.side_effect = [confirm_resp, confirm_resp]
 
     orch = Orchestrator(_ctx(mock_session))
     vulns = [
@@ -82,14 +90,13 @@ def test_partition_then_resolve_v1_creates_issues_per_file(mock_session):
         for v in vulns
     ]
     decisions = orch.partition(vulns, triage_results)
-    assert all(d.action == PartitionAction.CREATE_ISSUE for d in decisions)
+    assert all(d.action == PartitionAction.CONFIRM_AND_REMEDIATE for d in decisions)
 
     outcomes = orch.resolve(
         vulns, decisions, triage_results, project_id=42, run_id="testrun-001"
     )
     assert len(outcomes) == 2
-    assert all(o.kind == ResolutionKind.ISSUE_LINKED for o in outcomes)
-    # No PUT calls — n==1 per file group.
+    assert all(o.kind == ResolutionKind.CONFIRMED for o in outcomes)
     mock_session.put.assert_not_called()
 
 
@@ -144,6 +151,13 @@ def test_resolve_dismiss_comment_includes_run_id_and_sanitized_excerpt(mock_sess
     assert "&lt;script&gt;" in comment
 
 
+@pytest.mark.skip(
+    reason=(
+        "v0.2 M4 deferred: file-grouped CREATE_ISSUE chunking + `(k of N)` rename "
+        "is obsoleted by the one-issue-per-vuln model. Test will be rewritten "
+        "for the M4 issue-template path."
+    )
+)
 def test_resolve_chunks_file_with_more_than_100_vulns_and_renames(mock_session):
     """Errata E5: a file with >100 TP vulns splits into N issues, each renamed (k of N)."""
     create_issue_resp = MagicMock(status_code=200)
@@ -213,6 +227,16 @@ def test_resolve_human_review_recorded_as_outcome(mock_session):
     assert outcomes[0].kind == ResolutionKind.HUMAN_DEFERRED
 
 
+@pytest.mark.skip(
+    reason=(
+        "v0.2 M3 obsolescence: the new state machine does not route through "
+        "TRIGGER_RESOLVE — the supports_v2 capability gate is replaced by the "
+        "CONFIRM_AND_REMEDIATE path that lands `vulnerabilityConfirm` directly. "
+        "Test kept for reviewer context; M3 partition no longer emits "
+        "TRIGGER_RESOLVE so the V2 dead-code branch is unreachable from "
+        "orchestrator.partition()."
+    )
+)
 def test_resolve_trigger_resolve_on_v2_emits_human_deferred(mock_session, caplog):
     """Peer-Dev I1 + Tech-Lead F2: TRIGGER_RESOLVE must not be a silent drop.
 

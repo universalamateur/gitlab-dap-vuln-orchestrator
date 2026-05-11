@@ -47,7 +47,12 @@ def test_triage_fans_out_concurrently(mock_session, monkeypatch):
             "vulnerability": {
                 "id": "x",
                 "falsePositive": True,
-                "aiReasoningText": "false positive with high confidence",
+                "latestFlag": {
+                    "origin": "ai_sast_fp_detection",
+                    "description": "false positive with high confidence",
+                    "confidenceScore": 0.95,
+                    "status": "detected",
+                },
             }
         }
     }
@@ -104,7 +109,12 @@ def test_triage_worker_exception_does_not_kill_batch(mock_session, monkeypatch):
             "vulnerability": {
                 "id": "x",
                 "falsePositive": False,
-                "aiReasoningText": "exploitable code path",
+                "latestFlag": {
+                    "origin": "ai_sast_fp_detection",
+                    "description": "exploitable code path",
+                    "confidenceScore": 0.95,
+                    "status": "detected",
+                },
             }
         }
     }
@@ -172,7 +182,7 @@ def test_triage_returns_empty_reasoning_on_timeout(mock_session, monkeypatch):
     # Poll always returns empty reasoning -> loop exhausts.
     empty_poll_resp = MagicMock(status_code=200)
     empty_poll_resp.headers = {}
-    empty_poll_resp.json.return_value = {"data": {"vulnerability": {"aiReasoningText": ""}}}
+    empty_poll_resp.json.return_value = {"data": {"vulnerability": {"latestFlag": None}}}
 
     def _post(url, **kwargs):
         if "/duo_workflows/" in url:

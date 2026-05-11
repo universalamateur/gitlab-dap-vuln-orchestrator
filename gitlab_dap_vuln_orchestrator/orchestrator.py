@@ -10,12 +10,21 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
+from . import __version__
 from .api.client import GitlabClient
-from .api.mutations import CREATE_ISSUE_FROM_VULNS, DISMISS_VULNS_BULK
+from .api.mutations import (
+    CONFIRM_VULN,
+    CREATE_ISSUE_FROM_VULNS,
+    DISMISS_VULN_FP,
+    DISMISS_VULNS_BULK,
+    RESOLVE_VULN,
+)
 from .api.queries import VULN_POLL_QUERY, VULN_STATE_QUERY, VULNERABILITIES_QUERY
 from .api.version import GitlabVersion
 from .api.workflows import WorkflowTrigger
+from .config import AutoDismissFP
 from .domain import Classification, PartitionAction, ResolutionKind
+from .domain.audit import AuditAction, format_mutation_comment
 from .domain.confidence import DEFAULT_MARKERS, parse_reasoning
 from .domain.sanitize import sanitize_for_markdown, sanitize_title
 from .domain.triage import PartitionDecision
@@ -27,6 +36,16 @@ LOG = logging.getLogger(__name__)
 _PROJECT_GID_RE = re.compile(r"^gid://gitlab/Project/(\d+)$")
 _BULK_LIMIT = 100
 
+# v0.2 M1: phase → (state filter, hasIssues, hasMergeRequest). Used by select()
+# to scope what enters the pipeline. "all" maps to the FP phase for the
+# single-select-call path; M6 will fan out and call select() once per phase.
+_PHASE_SELECT_FILTERS: dict[str, tuple[list[str], bool | None, bool | None]] = {
+    "fp-only":   (["DETECTED"], False, False),
+    "remediate": (["CONFIRMED"], False, False),
+    "resolve":   (["CONFIRMED"], None, None),
+    "all":       (["DETECTED"], False, False),
+}
+
 
 @dataclass(frozen=True)
 class TriageResult:
@@ -35,6 +54,11 @@ class TriageResult:
     reasoning_text: str
     ai_session_url: str
     latency_seconds: float
+    # v0.1.4: structured signals from Vulnerability.latestFlag — preferred
+    # over reasoning_text regex when present. Empty/None when the poll
+    # timed out before DAP wrote the flag.
+    flag_status: str = ""
+    flag_confidence_score: float | None = None
 
 
 @dataclass(frozen=True)
@@ -79,12 +103,16 @@ class RunRecord:
 
 
 def _make_run_id() -> str:
-    """Stable run-id format: <UTC timestamp>-<6 hex>.
+    """Stable run-id format: <UTC timestamp>-<8 hex>.
 
     Used in dismiss comments + run-report directory + audit cross-referencing.
+    Widened from 6 → 8 hex chars in v0.2.0-alpha1 per reviewer-secops finding
+    #3: 24 bits of entropy hits birthday-collision odds in parallel CI on the
+    same project + same UTC second; 32 bits keeps the audit trail joinable
+    across sharded runs.
     """
     now = datetime.datetime.now(datetime.UTC)
-    return now.strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+    return now.strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(4)
 
 
 @dataclass
@@ -103,12 +131,18 @@ class OrchestratorContext:
     severity: list[str] = field(default_factory=lambda: ["CRITICAL", "HIGH"])
     report_types: list[str] = field(default_factory=lambda: ["SAST"])
     dap_concurrency: int = 3
-    poll_timeout_seconds: int = 120
-    auto_dismiss_mode: str = "never"
+    poll_timeout_seconds: int = 300
+    auto_dismiss_mode: str = "never"  # v0.1.x legacy; v0.2 reads auto_dismiss_fp.
     validate_enabled: bool = True
     confidence_markers: list[str] = field(default_factory=lambda: list(DEFAULT_MARKERS))
     agent_privileges_set: str = "standard"
     retry_attempts: int = 3
+    # v0.2 M1: scopes what enters the pipeline. M6 will wire the `--phase`
+    # CLI flag + fan run() across phases when phase=="all".
+    phase: str = "all"
+    # v0.2 M3: the YAML attestation gate that activates auto-dismiss-FP.
+    # Default = mode:never → all FPs route to HUMAN_REVIEW.
+    auto_dismiss_fp: AutoDismissFP = field(default_factory=AutoDismissFP)
 
 
 class Orchestrator:
@@ -169,13 +203,26 @@ class Orchestrator:
         """
         out: list[Vulnerability] = []
         cursor: str | None = None
+        if self.ctx.phase not in _PHASE_SELECT_FILTERS:
+            LOG.warning(
+                "Unknown --phase %r; falling back to 'all' filter. "
+                "Supported phases: %s",
+                self.ctx.phase,
+                sorted(_PHASE_SELECT_FILTERS),
+            )
+        state_filter, has_issues, has_mr = _PHASE_SELECT_FILTERS.get(
+            self.ctx.phase, _PHASE_SELECT_FILTERS["all"]
+        )
         while True:
             data = self.ctx.client.graphql(
                 VULNERABILITIES_QUERY,
                 {
                     "fullPath": self.ctx.project_path,
+                    "state": state_filter,
                     "severity": self.ctx.severity,
                     "reportType": self.ctx.report_types,
+                    "hasIssues": has_issues,
+                    "hasMergeRequest": has_mr,
                     "first": min(100, self.ctx.max_vulns - len(out)),
                     "after": cursor,
                 },
@@ -207,19 +254,32 @@ class Orchestrator:
     def triage(
         self, vulns: list[Vulnerability], *, project_id: int
     ) -> list[TriageResult]:
-        """Stage 2: TRIAGE.
+        """Stage 2: TRIAGE — trigger + poll.
 
-        Per-vuln DAP trigger + poll, parallelized via ThreadPoolExecutor capped
-        at ctx.dap_concurrency (default 3). Per SPEC §5, each trigger costs
-        1 credit and runs 30-120s.
+        For each selected vulnerability, POST a `sast_fp_detection/v1`
+        workflow via `/api/v4/ai/duo_workflows/workflows` and then poll
+        `Vulnerability.latestFlag` (origin `ai_sast_fp_detection`) until
+        the flag description appears or `poll_timeout_seconds` elapses.
+
+        The `goal` field on the workflow body must be the vulnerability's
+        NUMERIC id — passing the GID makes the DAP controller's
+        `Vulnerability.find_by_id(goal)` lookup miss and the resulting flow
+        runs against a null target (earlier orchestrator runs hit this and
+        got 201s but `latestFlag` never populated). The numeric-id contract
+        is enforced inside `WorkflowTrigger.trigger_sast_fp`.
+
+        Falling through the timeout routes the vuln to HUMAN_DEFERRED via
+        partition(): an empty reasoning_text yields classification=None,
+        which the partition stage maps to HUMAN_REVIEW.
         """
-        # TODO(v0.2 — V0.2-PUNCHLIST #19): SPEC §3 says "FP triage skips vulns
-        # with existing reasoning text." That guarantee is NOT implemented in
-        # v0.1: this method unconditionally fires a DAP trigger per vuln.
-        # SELECT does not yet fetch aiReasoningText, and Vulnerability has no
-        # such field. Operators running back-to-back smoke runs WILL re-trigger
-        # the flow on already-triaged vulns and burn 1 credit each. The trial
-        # at max_vulns=100 is bounded; this becomes a real cost at 1k+ runs.
+        if not vulns:
+            return []
+
+        # SPEC §3 promises "skip vulns with existing reasoning"; not yet
+        # implemented (V0.2-PUNCHLIST #19). Until then, each invocation
+        # fires a fresh trigger per vuln — surface the credit cost so CI
+        # operators don't reload the orchestrator on a tight loop without
+        # noticing.
         LOG.warning(
             "re-triggering %d vulns; each consumes 1 DAP credit. "
             "V0.2-PUNCHLIST #19 will skip already-triaged vulns.",
@@ -233,28 +293,49 @@ class Orchestrator:
         def _one(v: Vulnerability) -> TriageResult:
             t0 = time.time()
             session = trig.trigger_sast_fp(v.gid, project_id=project_id)
-            session_url = session.get("session_url", "")
-            # Poll the vuln record for reasoning text. v0.1: simple loop.
-            # v0.2 will add backoff per V0.2-PUNCHLIST item #7.
+            session_url = session.get("session_url", "") or ""
             reasoning = ""
+            flag_status = ""
+            flag_confidence_score: float | None = None
             for _ in range(self.ctx.poll_timeout_seconds // 5):
                 time.sleep(5)
                 data = self.ctx.client.graphql(VULN_POLL_QUERY, {"id": v.gid})
                 vrec = (data or {}).get("vulnerability") or {}
-                reasoning = vrec.get("aiReasoningText") or ""
-                if reasoning:
-                    break
+                flag = vrec.get("latestFlag") or {}
+                if (flag.get("origin") or "") == "ai_sast_fp_detection":
+                    reasoning = flag.get("description") or ""
+                    flag_status = flag.get("status") or ""
+                    flag_confidence_score = flag.get("confidenceScore")
+                    # Done as soon as we have ANY structured signal —
+                    # status alone is authoritative; description follows.
+                    if flag_status or reasoning:
+                        break
             conf = parse_reasoning(
                 reasoning,
                 false_positive_flag=v.false_positive_flag,
                 markers=self.ctx.confidence_markers,
+                flag_status=flag_status,
+                flag_confidence_score=flag_confidence_score,
             )
+            # v0.2.0-alpha1 reviewer-agent finding #2 + SPEC §3.7: the
+            # regex-fallback classification is fragile; surface it as a
+            # WARN so an auditor can see when the structured-flag path
+            # missed (DAP poll timeout, unknown status, etc.).
+            if conf.fragility_warning:
+                LOG.warning(
+                    "regex-fallback classification on %s: %s "
+                    "(no structured flag.status — DAP poll likely timed out)",
+                    v.gid,
+                    conf.fragility_warning,
+                )
             return TriageResult(
                 vuln_gid=v.gid,
                 classification=conf.classification,
                 reasoning_text=reasoning,
                 ai_session_url=session_url,
                 latency_seconds=time.time() - t0,
+                flag_status=flag_status,
+                flag_confidence_score=flag_confidence_score,
             )
 
         results: list[TriageResult] = []
@@ -301,12 +382,15 @@ class Orchestrator:
                 tr.reasoning_text,
                 false_positive_flag=v.false_positive_flag,
                 markers=self.ctx.confidence_markers,
+                flag_status=tr.flag_status,
+                flag_confidence_score=tr.flag_confidence_score,
             )
             decisions.append(
                 partition_one(
                     v,
                     conf,
-                    mode=self.ctx.auto_dismiss_mode,
+                    auto_dismiss_fp=self.ctx.auto_dismiss_fp,
+                    phase=self.ctx.phase,
                     supports_v2=self.ctx.version.capabilities.supports_aiaction_resolve,
                 )
             )
@@ -413,6 +497,59 @@ class Orchestrator:
                     ResolutionOutcome(d.vuln_gid, ResolutionKind.HUMAN_DEFERRED, None)
                 )
 
+        # v0.2 M3 — per-vuln state-transition mutations.
+        flag_score_by_gid = {
+            tr.vuln_gid: tr.flag_confidence_score for tr in triage_results
+        }
+        for d in decisions:
+            if d.action == PartitionAction.DISMISS_VIA_FP_FLAG:
+                outcomes.append(
+                    self._mutate_state(
+                        d=d,
+                        mutation=DISMISS_VULN_FP,
+                        action_label=AuditAction.FP_DISMISS,
+                        success_kind=ResolutionKind.DISMISSED,
+                        failure_kind=ResolutionKind.DISMISS_FAILED_PERMISSION,
+                        run_id=run_id,
+                        attestation_ref=self.ctx.auto_dismiss_fp.attestation_ref,
+                        rationale=(reasoning_by_gid.get(d.vuln_gid, "") + " " + d.reason),
+                        result_key="vulnerabilityDismiss",
+                        confidence_score=flag_score_by_gid.get(d.vuln_gid),
+                    )
+                )
+            elif d.action == PartitionAction.CONFIRM_AND_REMEDIATE:
+                # M3 ships the confirm half; M4 will follow up with issue +
+                # developer-flow. The outcome is CONFIRMED rather than
+                # ISSUE_LINKED so the run-report cleanly shows "M3 work done,
+                # M4 remediation pending" until M4 lands.
+                outcomes.append(
+                    self._mutate_state(
+                        d=d,
+                        mutation=CONFIRM_VULN,
+                        action_label=AuditAction.CONFIRM,
+                        success_kind=ResolutionKind.CONFIRMED,
+                        failure_kind=ResolutionKind.CONFIRM_FAILED_PERMISSION,
+                        run_id=run_id,
+                        attestation_ref=None,  # CONFIRM does not require attestation
+                        rationale=d.reason,
+                        result_key="vulnerabilityConfirm",
+                    )
+                )
+            elif d.action == PartitionAction.RESOLVE_DETECTED_GONE:
+                outcomes.append(
+                    self._mutate_state(
+                        d=d,
+                        mutation=RESOLVE_VULN,
+                        action_label=AuditAction.RESOLVE,
+                        success_kind=ResolutionKind.RESOLVED,
+                        failure_kind=ResolutionKind.RESOLVE_FAILED_PERMISSION,
+                        run_id=run_id,
+                        attestation_ref=None,
+                        rationale=d.reason,
+                        result_key="vulnerabilityResolve",
+                    )
+                )
+
         # HUMAN_REVIEW gets recorded.
         for d in decisions:
             if d.action == PartitionAction.HUMAN_REVIEW:
@@ -421,6 +558,84 @@ class Orchestrator:
                 )
 
         return outcomes
+
+    def _mutate_state(
+        self,
+        *,
+        d: PartitionDecision,
+        mutation: str,
+        action_label: AuditAction,
+        success_kind: ResolutionKind,
+        failure_kind: ResolutionKind,
+        run_id: str,
+        attestation_ref: str | None,
+        rationale: str,
+        result_key: str,
+        confidence_score: float | None = None,
+    ) -> ResolutionOutcome:
+        """Run one per-vuln state-transition mutation with the 5-field audit
+        comment, and translate the response into a `ResolutionOutcome`.
+
+        Logging: emit a `LOG.info("state_mutation", ...)` line on success and
+        `LOG.error(...)` on failure — Reviewer-SecOps BLOCKER fix. The
+        structured `extra` payload is intentionally compatible with downstream
+        SIEM ingestion (one event per mutation per vuln).
+
+        Pattern-matches the permission-denied error shape from E6
+        (`docs/dap-claim-experiments.md`): GraphQL returns an `errors` array
+        with `message` containing ``don't have permission`` AND a `null`
+        mutation payload. On match → emit `<XXX>_FAILED_PERMISSION`. Any other
+        error → still emit `<XXX>_FAILED_PERMISSION` (until M9 introduces a
+        distinct generic-error outcome class) but the `error` field carries
+        the verbatim message so the operator can disambiguate.
+        """
+        comment = format_mutation_comment(
+            action=action_label,
+            run_id=run_id,
+            orchestrator_version=__version__,
+            attestation=attestation_ref,
+            rationale=rationale,
+            confidence_score=confidence_score,
+        )
+        data = self.ctx.client.graphql(
+            mutation, {"id": d.vuln_gid, "comment": comment}
+        )
+        payload = (data or {}).get(result_key) or {}
+        errs = payload.get("errors") or []
+        vuln_payload = payload.get("vulnerability")
+        log_extra = {
+            "vuln_gid": d.vuln_gid,
+            "action": action_label.value,
+            "run_id": run_id,
+        }
+
+        if errs or vuln_payload is None:
+            err_msg = "; ".join(str(e) for e in errs) or "mutation returned null"
+            permission_denied = _is_permission_error(errs)
+            LOG.error(
+                "state_mutation failed: vuln=%s action=%s run_id=%s "
+                "permission_denied=%s error=%s",
+                d.vuln_gid,
+                action_label.value,
+                run_id,
+                permission_denied,
+                err_msg,
+                extra=log_extra | {
+                    "permission_denied": permission_denied,
+                    "error": err_msg,
+                    "outcome": failure_kind.value,
+                },
+            )
+            return ResolutionOutcome(d.vuln_gid, failure_kind, None, err_msg)
+        LOG.info(
+            "state_mutation: vuln=%s action=%s run_id=%s outcome=%s",
+            d.vuln_gid,
+            action_label.value,
+            run_id,
+            success_kind.value,
+            extra=log_extra | {"outcome": success_kind.value},
+        )
+        return ResolutionOutcome(d.vuln_gid, success_kind, None, None)
 
     # ------------------------------------------------------------------
     # Stage 5 — VALIDATE
@@ -529,3 +744,20 @@ def _chunked(seq: list, n: int):
     """Yield successive ``n``-sized chunks from ``seq``."""
     for i in range(0, len(seq), n):
         yield seq[i : i + n]
+
+
+def _is_permission_error(errors: list) -> bool:
+    """Detect the GraphQL permission-denied shape for v0.2 M3 mutations.
+
+    Per E6 in `docs/dap-claim-experiments.md`: GitLab returns an error of
+    shape `{"message": "The resource that you are attempting to access does
+    not exist or you don't have permission to perform this action", ...}`
+    when the PAT user lacks `:admin_vulnerability`. Pattern-match on the
+    English substring ``don't have permission`` so we route to
+    `<XXX>_FAILED_PERMISSION` outcomes per `DAP-AUTH-CONSTRAINTS.md` §3.8.1.
+    """
+    for err in errors or []:
+        message = str(err.get("message") or "") if isinstance(err, dict) else str(err)
+        if "don't have permission" in message:
+            return True
+    return False

@@ -54,17 +54,26 @@ def test_run_18_10_select_to_resolve_end_to_end(mock_session, monkeypatch):
             "vulnerability": {
                 "id": "x",
                 "falsePositive": False,
-                "aiReasoningText": "exploitable: input flows directly into eval()",
+                "latestFlag": {
+                    "origin": "ai_sast_fp_detection",
+                    "description": "exploitable: input flows directly into eval()",
+                    "confidenceScore": 0.95,
+                    "status": "detected",
+                },
             }
         }
     }
 
-    create_issue_resp = MagicMock(status_code=200)
-    create_issue_resp.headers = {}
-    create_issue_resp.json.return_value = {
+    confirm_resp = MagicMock(status_code=200)
+    confirm_resp.headers = {}
+    confirm_resp.json.return_value = {
         "data": {
-            "vulnerabilitiesCreateIssue": {
-                "issue": {"iid": 7, "webUrl": "https://x/issues/7", "title": "auto"},
+            "vulnerabilityConfirm": {
+                "vulnerability": {
+                    "id": "gid://gitlab/Vulnerability/1",
+                    "state": "CONFIRMED",
+                    "confirmedAt": "2026-05-11T10:00:00Z",
+                },
                 "errors": [],
             }
         }
@@ -91,10 +100,10 @@ def test_run_18_10_select_to_resolve_end_to_end(mock_session, monkeypatch):
                 }
             }
             return state_resp
-        if "vulnerability(id:" in query and "aiReasoningText" in query:
+        if "vulnerability(id:" in query and "latestFlag" in query:
             return poll_resp
-        if "vulnerabilitiesCreateIssue" in query:
-            return create_issue_resp
+        if "vulnerabilityConfirm" in query:
+            return confirm_resp
         # Default — Stage 1 SELECT.
         return select_resp
 
@@ -106,17 +115,21 @@ def test_run_18_10_select_to_resolve_end_to_end(mock_session, monkeypatch):
     assert record.run_id  # non-empty
     assert record.project_path == "g/p"
     assert record.version.major == 18 and record.version.minor == 10
-    # Fixture has one vuln; reasoning says "exploitable" → TP → V1 path → CREATE_ISSUE.
+    # v0.2 M3: fixture vuln is TP from regex fallback → state machine routes
+    # DETECTED+TP → CONFIRM_AND_REMEDIATE → vulnerabilityConfirm mutation →
+    # CONFIRMED outcome. (Pre-M3 v0.1.4 path went via CREATE_ISSUE → ISSUE_LINKED.
+    # The file-grouped CREATE_ISSUE path is M4-deferred per the plan.)
     assert len(record.vulns) == 1
     assert len(record.triage) == 1
     assert len(record.decisions) == 1
-    assert record.decisions[0].action == PartitionAction.CREATE_ISSUE
+    assert record.decisions[0].action == PartitionAction.CONFIRM_AND_REMEDIATE
     assert len(record.outcomes) == 1
-    assert record.outcomes[0].kind == ResolutionKind.ISSUE_LINKED
-    assert record.outcomes[0].artifact_url == "https://x/issues/7"
-    # Stage 5 VALIDATE: one ISSUE_LINKED outcome → one ValidationResult.
-    assert len(record.validations) == 1
-    assert record.validations[0].auto_resolved is False
+    assert record.outcomes[0].kind == ResolutionKind.CONFIRMED
+    assert record.outcomes[0].error is None
+    # Stage 5 VALIDATE skips CONFIRMED outcomes (state re-query only fires for
+    # ISSUE_LINKED / MR_CREATED), so no ValidationResult for M3-confirmed vulns.
+    # M4 re-introduces ValidationResult when the issue + dev-flow attach.
+    assert record.validations == []
 
 
 def test_run_id_format_is_timestamped(mock_session, monkeypatch):
@@ -144,6 +157,7 @@ def test_run_id_format_is_timestamped(mock_session, monkeypatch):
 
     orch = Orchestrator(_ctx(mock_session))
     record = orch.run()
-    assert re.match(r"^\d{8}T\d{6}Z-[0-9a-f]{6}$", record.run_id), record.run_id
+    # 8 hex chars (32 bits) since v0.2.0-alpha1 (reviewer-secops finding #3).
+    assert re.match(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$", record.run_id), record.run_id
     assert record.vulns == []
     assert record.outcomes == []
