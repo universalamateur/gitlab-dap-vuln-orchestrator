@@ -33,7 +33,7 @@ def _vuln(gid: str) -> Vulnerability:
 def test_triage_fans_out_concurrently(mock_session, monkeypatch):
     """Errata E6: dispatch responses by URL so as_completed ordering can't flake."""
     monkeypatch.setattr(
-        "gitlab_dap_vuln_orchestrator.orchestrator.time.sleep", lambda _: None
+        "gitlab_dap_vuln_orchestrator.stages.triage.time.sleep", lambda _: None
     )
 
     trigger_resp = MagicMock(status_code=200)
@@ -95,7 +95,7 @@ def test_triage_fans_out_concurrently(mock_session, monkeypatch):
 def test_triage_worker_exception_does_not_kill_batch(mock_session, monkeypatch):
     """B1: if one worker raises, the batch continues; failed vuln gets empty TriageResult."""
     monkeypatch.setattr(
-        "gitlab_dap_vuln_orchestrator.orchestrator.time.sleep", lambda _: None
+        "gitlab_dap_vuln_orchestrator.stages.triage.time.sleep", lambda _: None
     )
 
     trigger_resp_ok = MagicMock(status_code=200)
@@ -172,7 +172,7 @@ def test_triage_returns_empty_reasoning_on_timeout(mock_session, monkeypatch):
     Verifies the timeout boundary (poll_timeout_seconds=120 / 5 = 24 iterations).
     """
     monkeypatch.setattr(
-        "gitlab_dap_vuln_orchestrator.orchestrator.time.sleep", lambda _: None
+        "gitlab_dap_vuln_orchestrator.stages.triage.time.sleep", lambda _: None
     )
 
     trigger_resp = MagicMock(status_code=200)

@@ -36,7 +36,7 @@ def _ctx(mock_session) -> OrchestratorContext:
 def test_run_18_10_select_to_resolve_end_to_end(mock_session, monkeypatch):
     """Full M2 pipeline on a single TP vuln: SELECT → TRIAGE → PARTITION → RESOLVE."""
     monkeypatch.setattr(
-        "gitlab_dap_vuln_orchestrator.orchestrator.time.sleep", lambda _: None
+        "gitlab_dap_vuln_orchestrator.stages.triage.time.sleep", lambda _: None
     )
 
     select_resp = MagicMock(status_code=200)
@@ -137,7 +137,7 @@ def test_run_id_format_is_timestamped(mock_session, monkeypatch):
     import re
 
     monkeypatch.setattr(
-        "gitlab_dap_vuln_orchestrator.orchestrator.time.sleep", lambda _: None
+        "gitlab_dap_vuln_orchestrator.stages.triage.time.sleep", lambda _: None
     )
 
     select_resp = MagicMock(status_code=200)
