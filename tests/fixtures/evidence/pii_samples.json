@@ -1,0 +1,51 @@
+{
+  "_comment": "Synthetic PII patterns for evidence-sanitization tests (M4, dap-fp-flow-behavior.md §12). Each entry pairs a raw input the orchestrator might encounter in Vulnerability.evidence with the expected sanitized output. NO REAL CUSTOMER DATA — these are intentionally synthetic.",
+  "_target_module": "domain.sanitize.sanitize_evidence_for_issue_body",
+  "samples": [
+    {
+      "name": "Authorization Bearer header",
+      "raw": "GET /api/v4/projects/42 HTTP/1.1\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.synthetic.token\nHost: example.test",
+      "expected_substrings": [
+        "Authorization: <REDACTED>",
+        "Host: example.test"
+      ],
+      "expected_absent": [
+        "eyJhbGciOiJIUzI1NiJ9.synthetic.token"
+      ]
+    },
+    {
+      "name": "PRIVATE-TOKEN PAT header",
+      "raw": "PRIVATE-TOKEN: glpat-AAAAAAAAAAAAAAAAAAAA",
+      "expected_substrings": ["glpat-AA…<REDACTED>"]
+    },
+    {
+      "name": "Cookie header with session token",
+      "raw": "Cookie: _session=abcdef0123456789; user=42",
+      "expected_substrings": ["Cookie: <REDACTED>"]
+    },
+    {
+      "name": "Set-Cookie response header",
+      "raw": "Set-Cookie: _gl_session=longopaquetoken; Path=/; HttpOnly",
+      "expected_substrings": ["Set-Cookie: <REDACTED>"]
+    },
+    {
+      "name": "Email address in form payload (non-gitlab.com)",
+      "raw": "customer_email=jane.doe@example.test&customer_name=Jane",
+      "expected_substrings": ["customer_email=<email-redacted>"]
+    },
+    {
+      "name": "Long evidence block > 8 KB triggers truncation",
+      "raw_size_kb": 12,
+      "expected_substrings": ["... <truncated>"]
+    },
+    {
+      "name": "Markdown control chars in evidence get HTML-escaped",
+      "raw": "Found `eval(input)` in <script> at *line 42*",
+      "expected_substrings": [
+        "Found &#96;eval(input)&#96;",
+        "&lt;script&gt;"
+      ]
+    }
+  ],
+  "_note": "Test author: extend with patterns observed in real scanner output, but synthesize / redact before adding here. This file IS committed."
+}
