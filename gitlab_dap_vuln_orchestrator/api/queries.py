@@ -79,7 +79,7 @@ query SASTVulns(
         primaryIdentifier { externalType externalId name url }
         identifiers { externalType externalId name url }
         links { url name }
-        scanner { name vendor externalId version }
+        scanner { name vendor externalId }
         location {
           ... on VulnerabilityLocationSast {
             file startLine endLine

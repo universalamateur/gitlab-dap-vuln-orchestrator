@@ -347,7 +347,35 @@ def _mutate_state(
             },
         )
         return ResolutionOutcome(d.vuln_gid, success_kind, None, None)
-    data = orch.ctx.client.graphql(mutation, {"id": d.vuln_gid, "comment": comment})
+    # E6 (live-verified 2026-05-16 on fixture-instance 18.10.6): GitLab returns the
+    # permission-denied error at the GraphQL TOP LEVEL (response.errors[]),
+    # NOT inside the mutation payload's userErrors. The client.graphql wrapper
+    # raises RuntimeError on top-level errors; catch + classify here so the
+    # resolve stage records FAILED_PERMISSION outcomes instead of crashing.
+    try:
+        data = orch.ctx.client.graphql(mutation, {"id": d.vuln_gid, "comment": comment})
+    except RuntimeError as exc:
+        err_text = str(exc)
+        permission_denied = "don't have permission" in err_text
+        outcome_kind = failure_kind if permission_denied else failure_kind
+        LOG.error(
+            "state_mutation failed: vuln=%s action=%s run_id=%s "
+            "permission_denied=%s error=%s",
+            d.vuln_gid,
+            action_label.value,
+            run_id,
+            permission_denied,
+            err_text,
+            extra={
+                "vuln_gid": d.vuln_gid,
+                "action": action_label.value,
+                "run_id": run_id,
+                "permission_denied": permission_denied,
+                "error": err_text,
+                "outcome": outcome_kind.value,
+            },
+        )
+        return ResolutionOutcome(d.vuln_gid, outcome_kind, None, err_text)
     payload = (data or {}).get(result_key) or {}
     errs = payload.get("errors") or []
     vuln_payload = payload.get("vulnerability")

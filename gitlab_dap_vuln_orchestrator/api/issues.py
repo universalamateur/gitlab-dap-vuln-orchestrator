@@ -84,11 +84,11 @@ class IssueAPI:
     def link_vuln_to_issue(self, *, issue_gid: str, vuln_gid: str) -> dict:
         """Link one vuln to one issue via GraphQL `vulnerabilityIssueLinkCreate`.
 
-        Per E9 in `docs/dap-claim-experiments.md`, this should produce
-        `linkType: CREATED` on the resulting `Vulnerability.issueLinks` record.
-        If E9 reveals GraphQL yields RELATED instead, callers should swap to
-        the REST fallback `/api/v4/projects/:id/issues/:iid/links?link_type=created`
-        (not yet wired — open in E9 follow-up).
+        E9 live-verified 2026-05-16 on fixture-instance 18.10.6: the GraphQL mutation
+        produces `linkType: RELATED`, NOT `CREATED`. We keep the GraphQL call
+        for compatibility / structured-response and document the linkType
+        observed; callers that need `linkType: CREATED` for sidebar parity must
+        also call the REST fallback below (per E9 follow-up).
 
         Returns the GraphQL `vulnerabilityIssueLinkCreate` payload.
         """

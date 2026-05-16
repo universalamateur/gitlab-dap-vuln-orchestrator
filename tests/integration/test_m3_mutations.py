@@ -320,3 +320,57 @@ def test_dismiss_permission_denied_emits_dismiss_failed_permission(mock_session)
     assert outcomes[0].kind == ResolutionKind.DISMISS_FAILED_PERMISSION
     assert outcomes[0].error is not None
     assert "don't have permission" in outcomes[0].error
+
+
+def test_confirm_top_level_graphql_permission_error_emits_confirm_failed_permission(mock_session):
+    """E6 regression (2026-05-16): GitLab can return the permission-denied
+    error at the GraphQL TOP-LEVEL (response.errors[]) rather than inside the
+    mutation payload's userErrors. Live-observed on fixture-instance 18.10.6.
+
+    Before this regression test landed, the orchestrator's `client.graphql()`
+    raised RuntimeError on top-level errors and the resolve stage crashed
+    with exit 6 instead of recording a `CONFIRM_FAILED_PERMISSION` outcome.
+    """
+    resp = MagicMock(status_code=200)
+    resp.headers = {}
+    resp.json.return_value = {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    "The resource that you are attempting to access does not "
+                    "exist or you don't have permission to perform this action"
+                ),
+                "locations": [{"line": 3, "column": 3}],
+                "path": ["vulnerabilityConfirm"],
+            }
+        ],
+    }
+    mock_session.post.return_value = resp
+
+    orch = Orchestrator(_ctx(mock_session))
+    vulns = [_vuln("gid://gitlab/Vulnerability/1")]
+    triage = [
+        TriageResult(
+            vuln_gid=vulns[0].gid,
+            classification=Classification.TP,
+            reasoning_text="exploitable",
+            ai_session_url="u",
+            latency_seconds=1.0,
+        )
+    ]
+    decisions = [
+        PartitionDecision(
+            vuln_gid=vulns[0].gid,
+            action=PartitionAction.CONFIRM_AND_REMEDIATE,
+            batch_key=None,
+            reason="TP",
+        )
+    ]
+    outcomes = orch.resolve(
+        vulns, decisions, triage, project_id=42, run_id="testrun-toplevel-perm"
+    )
+    assert len(outcomes) == 1
+    assert outcomes[0].kind == ResolutionKind.CONFIRM_FAILED_PERMISSION
+    assert outcomes[0].error is not None
+    assert "don't have permission" in outcomes[0].error
