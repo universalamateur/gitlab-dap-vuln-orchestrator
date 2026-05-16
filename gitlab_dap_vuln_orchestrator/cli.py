@@ -348,21 +348,34 @@ def run_command(ctx: click.Context) -> None:
 
     # Reviewer-SecOps finding #2: surface *_FAILED_PERMISSION outcomes prominently
     # on stderr so the operator does not have to grep the JSON summary or
-    # run-report. Each failure-kind gets a one-line summary with the count.
-    failure_kinds = (
+    # run-report. Alpha4 (2026-05-16): also surface *_FAILED_UNKNOWN outcomes
+    # so non-permission transient failures (network, schema drift) don't
+    # silently hide behind the permission-shape warning.
+    permission_failure_kinds = (
         "DISMISS_FAILED_PERMISSION",
         "CONFIRM_FAILED_PERMISSION",
         "RESOLVE_FAILED_PERMISSION",
     )
-    failure_counts = {
-        fk: sum(1 for o in record.outcomes if o.kind.value == fk)
-        for fk in failure_kinds
-    }
-    for fk, count in failure_counts.items():
+    unknown_failure_kinds = (
+        "DISMISS_FAILED_UNKNOWN",
+        "CONFIRM_FAILED_UNKNOWN",
+        "RESOLVE_FAILED_UNKNOWN",
+    )
+    for fk in permission_failure_kinds:
+        count = sum(1 for o in record.outcomes if o.kind.value == fk)
         if count > 0:
             click.echo(
                 f"WARNING: {count} vuln(s) hit {fk} — the PAT user likely "
                 "lacks Maintainer+ / admin (see DAP-AUTH-CONSTRAINTS.md §3.8.1).",
+                err=True,
+            )
+    for fk in unknown_failure_kinds:
+        count = sum(1 for o in record.outcomes if o.kind.value == fk)
+        if count > 0:
+            click.echo(
+                f"WARNING: {count} vuln(s) hit {fk} — non-permission error "
+                "(network, timeout, schema drift, or other transient failure). "
+                "Inspect runs/<run_id>/run-report.json outcomes[].error for details.",
                 err=True,
             )
 

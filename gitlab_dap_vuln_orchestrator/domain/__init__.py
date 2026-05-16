@@ -52,6 +52,16 @@ class ResolutionKind(str, Enum):
     DISMISS_FAILED_PERMISSION = "DISMISS_FAILED_PERMISSION"
     CONFIRM_FAILED_PERMISSION = "CONFIRM_FAILED_PERMISSION"
     RESOLVE_FAILED_PERMISSION = "RESOLVE_FAILED_PERMISSION"
+    # Non-permission failure outcomes. Surface a distinct outcome for any
+    # GraphQL/REST error that is NOT permission-shape — network glitch,
+    # timeout, schema drift, 5xx, unrelated server-side error — so the
+    # run-report distinguishes "denied by policy" from "transient/unknown
+    # failure." Reviewer-QA + Reviewer-Agent M4 BLOCKER (2026-05-16):
+    # the alpha3 E6 hotfix had a degenerate ternary that mis-classified
+    # every RuntimeError as *_FAILED_PERMISSION. Fixed in alpha4.
+    DISMISS_FAILED_UNKNOWN = "DISMISS_FAILED_UNKNOWN"
+    CONFIRM_FAILED_UNKNOWN = "CONFIRM_FAILED_UNKNOWN"
+    RESOLVE_FAILED_UNKNOWN = "RESOLVE_FAILED_UNKNOWN"
 
 
 class PipelineState(str, Enum):

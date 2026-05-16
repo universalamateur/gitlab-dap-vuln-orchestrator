@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from gitlab_dap_vuln_orchestrator.api.client import GitlabClient
 from gitlab_dap_vuln_orchestrator.api.version import (
     Capabilities,
@@ -322,15 +324,10 @@ def test_dismiss_permission_denied_emits_dismiss_failed_permission(mock_session)
     assert "don't have permission" in outcomes[0].error
 
 
-def test_confirm_top_level_graphql_permission_error_emits_confirm_failed_permission(mock_session):
-    """E6 regression (2026-05-16): GitLab can return the permission-denied
-    error at the GraphQL TOP-LEVEL (response.errors[]) rather than inside the
-    mutation payload's userErrors. Live-observed on fixture-instance 18.10.6.
-
-    Before this regression test landed, the orchestrator's `client.graphql()`
-    raised RuntimeError on top-level errors and the resolve stage crashed
-    with exit 6 instead of recording a `CONFIRM_FAILED_PERMISSION` outcome.
-    """
+def _toplevel_perm_error_response() -> MagicMock:
+    """The E6 shape: GitLab returns the permission-denied error at the
+    GraphQL TOP-LEVEL (response.errors[]) rather than inside the mutation
+    payload's userErrors. Live-observed on fixture-instance 18.10.6."""
     resp = MagicMock(status_code=200)
     resp.headers = {}
     resp.json.return_value = {
@@ -346,9 +343,70 @@ def test_confirm_top_level_graphql_permission_error_emits_confirm_failed_permiss
             }
         ],
     }
-    mock_session.post.return_value = resp
+    return resp
 
-    orch = Orchestrator(_ctx(mock_session))
+
+def _toplevel_unknown_error_response() -> MagicMock:
+    """Top-level GraphQL error that is NOT permission-shape (e.g. transient
+    server error, schema drift, malformed body). Alpha4 regression: alpha3
+    mis-classified these as `*_FAILED_PERMISSION` due to the degenerate
+    ternary at resolve.py:360."""
+    resp = MagicMock(status_code=200)
+    resp.headers = {}
+    resp.json.return_value = {
+        "data": None,
+        "errors": [
+            {
+                "message": "Internal server error: database connection reset",
+                "locations": [{"line": 3, "column": 3}],
+                "path": ["vulnerabilityConfirm"],
+            }
+        ],
+    }
+    return resp
+
+
+@pytest.mark.parametrize(
+    ("action", "expected_perm_kind", "expected_unknown_kind"),
+    [
+        (
+            PartitionAction.CONFIRM_AND_REMEDIATE,
+            ResolutionKind.CONFIRM_FAILED_PERMISSION,
+            ResolutionKind.CONFIRM_FAILED_UNKNOWN,
+        ),
+        (
+            PartitionAction.DISMISS_VIA_FP_FLAG,
+            ResolutionKind.DISMISS_FAILED_PERMISSION,
+            ResolutionKind.DISMISS_FAILED_UNKNOWN,
+        ),
+        (
+            PartitionAction.RESOLVE_DETECTED_GONE,
+            ResolutionKind.RESOLVE_FAILED_PERMISSION,
+            ResolutionKind.RESOLVE_FAILED_UNKNOWN,
+        ),
+    ],
+)
+def test_toplevel_graphql_permission_error_routes_to_failed_permission(
+    mock_session, action, expected_perm_kind, expected_unknown_kind
+):
+    """E6 regression (2026-05-16) — exercised across all three mutations.
+
+    GitLab returns the permission-denied error at the GraphQL TOP-LEVEL
+    (response.errors[]); the orchestrator must classify into the
+    action-specific `*_FAILED_PERMISSION` outcome, not crash.
+    """
+    del expected_unknown_kind  # paired only for the non-permission test below
+    mock_session.post.return_value = _toplevel_perm_error_response()
+
+    # FP_DISMISS path requires attested mode; build it on demand so the same
+    # parametrized test covers all three actions without separate fixtures.
+    adf = AutoDismissFP(
+        mode="attested",
+        attestation_ref="https://example.com/test",
+        attested_by="other-human",
+        attested_at="2026-05-15T10:00:00Z",
+    )
+    orch = Orchestrator(_ctx(mock_session, auto_dismiss_fp=adf))
     vulns = [_vuln("gid://gitlab/Vulnerability/1")]
     triage = [
         TriageResult(
@@ -362,15 +420,86 @@ def test_confirm_top_level_graphql_permission_error_emits_confirm_failed_permiss
     decisions = [
         PartitionDecision(
             vuln_gid=vulns[0].gid,
-            action=PartitionAction.CONFIRM_AND_REMEDIATE,
+            action=action,
             batch_key=None,
-            reason="TP",
+            reason="forced for test",
         )
     ]
     outcomes = orch.resolve(
         vulns, decisions, triage, project_id=42, run_id="testrun-toplevel-perm"
     )
     assert len(outcomes) == 1
-    assert outcomes[0].kind == ResolutionKind.CONFIRM_FAILED_PERMISSION
+    assert outcomes[0].kind == expected_perm_kind
     assert outcomes[0].error is not None
     assert "don't have permission" in outcomes[0].error
+
+
+@pytest.mark.parametrize(
+    ("action", "expected_perm_kind", "expected_unknown_kind"),
+    [
+        (
+            PartitionAction.CONFIRM_AND_REMEDIATE,
+            ResolutionKind.CONFIRM_FAILED_PERMISSION,
+            ResolutionKind.CONFIRM_FAILED_UNKNOWN,
+        ),
+        (
+            PartitionAction.DISMISS_VIA_FP_FLAG,
+            ResolutionKind.DISMISS_FAILED_PERMISSION,
+            ResolutionKind.DISMISS_FAILED_UNKNOWN,
+        ),
+        (
+            PartitionAction.RESOLVE_DETECTED_GONE,
+            ResolutionKind.RESOLVE_FAILED_PERMISSION,
+            ResolutionKind.RESOLVE_FAILED_UNKNOWN,
+        ),
+    ],
+)
+def test_toplevel_graphql_unknown_error_routes_to_failed_unknown(
+    mock_session, action, expected_perm_kind, expected_unknown_kind
+):
+    """Alpha4 BLOCKER regression (2026-05-16 — qa + agent findings):
+    a non-permission top-level RuntimeError (network glitch, transient
+    server error, schema drift) MUST route to `*_FAILED_UNKNOWN`, NOT
+    to `*_FAILED_PERMISSION`. Alpha3's degenerate ternary
+    (`outcome_kind = failure_kind if permission_denied else failure_kind`)
+    silently mis-bucketed every such error as permission-shape.
+    """
+    del expected_perm_kind  # paired only for the permission test above
+    mock_session.post.return_value = _toplevel_unknown_error_response()
+
+    adf = AutoDismissFP(
+        mode="attested",
+        attestation_ref="https://example.com/test",
+        attested_by="other-human",
+        attested_at="2026-05-15T10:00:00Z",
+    )
+    orch = Orchestrator(_ctx(mock_session, auto_dismiss_fp=adf))
+    vulns = [_vuln("gid://gitlab/Vulnerability/1")]
+    triage = [
+        TriageResult(
+            vuln_gid=vulns[0].gid,
+            classification=Classification.TP,
+            reasoning_text="exploitable",
+            ai_session_url="u",
+            latency_seconds=1.0,
+        )
+    ]
+    decisions = [
+        PartitionDecision(
+            vuln_gid=vulns[0].gid,
+            action=action,
+            batch_key=None,
+            reason="forced for test",
+        )
+    ]
+    outcomes = orch.resolve(
+        vulns, decisions, triage, project_id=42, run_id="testrun-toplevel-unknown"
+    )
+    assert len(outcomes) == 1
+    assert outcomes[0].kind == expected_unknown_kind
+    assert outcomes[0].error is not None
+    assert "Internal server error" in outcomes[0].error
+    # The bug-class: ensure the error did NOT get bucketed as permission.
+    assert outcomes[0].kind != ResolutionKind.CONFIRM_FAILED_PERMISSION
+    assert outcomes[0].kind != ResolutionKind.DISMISS_FAILED_PERMISSION
+    assert outcomes[0].kind != ResolutionKind.RESOLVE_FAILED_PERMISSION

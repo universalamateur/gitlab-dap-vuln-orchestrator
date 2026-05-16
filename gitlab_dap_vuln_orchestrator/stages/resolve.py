@@ -91,6 +91,7 @@ def resolve(
                     action_label=AuditAction.FP_DISMISS,
                     success_kind=ResolutionKind.DISMISSED,
                     failure_kind=ResolutionKind.DISMISS_FAILED_PERMISSION,
+                    unknown_failure_kind=ResolutionKind.DISMISS_FAILED_UNKNOWN,
                     run_id=run_id,
                     attestation_ref=orch.ctx.auto_dismiss_fp.attestation_ref,
                     rationale=(reasoning_by_gid.get(d.vuln_gid, "") + " " + d.reason),
@@ -107,6 +108,7 @@ def resolve(
                 action_label=AuditAction.CONFIRM,
                 success_kind=ResolutionKind.CONFIRMED,
                 failure_kind=ResolutionKind.CONFIRM_FAILED_PERMISSION,
+                unknown_failure_kind=ResolutionKind.CONFIRM_FAILED_UNKNOWN,
                 run_id=run_id,
                 attestation_ref=None,
                 rationale=d.reason,
@@ -154,6 +156,7 @@ def resolve(
                     action_label=AuditAction.RESOLVE,
                     success_kind=ResolutionKind.RESOLVED,
                     failure_kind=ResolutionKind.RESOLVE_FAILED_PERMISSION,
+                    unknown_failure_kind=ResolutionKind.RESOLVE_FAILED_UNKNOWN,
                     run_id=run_id,
                     attestation_ref=None,
                     rationale=d.reason,
@@ -310,6 +313,7 @@ def _mutate_state(
     action_label: AuditAction,
     success_kind: ResolutionKind,
     failure_kind: ResolutionKind,
+    unknown_failure_kind: ResolutionKind,
     run_id: str,
     attestation_ref: str | None,
     rationale: str,
@@ -351,20 +355,25 @@ def _mutate_state(
     # permission-denied error at the GraphQL TOP LEVEL (response.errors[]),
     # NOT inside the mutation payload's userErrors. The client.graphql wrapper
     # raises RuntimeError on top-level errors; catch + classify here so the
-    # resolve stage records FAILED_PERMISSION outcomes instead of crashing.
+    # resolve stage records FAILED_PERMISSION outcomes (permission-shape) or
+    # FAILED_UNKNOWN outcomes (network / timeout / schema drift / other 5xx)
+    # instead of crashing or mis-classifying. Alpha4 (2026-05-16) fixes the
+    # alpha3 degenerate-ternary that routed every RuntimeError to
+    # FAILED_PERMISSION regardless of cause.
     try:
         data = orch.ctx.client.graphql(mutation, {"id": d.vuln_gid, "comment": comment})
     except RuntimeError as exc:
         err_text = str(exc)
         permission_denied = "don't have permission" in err_text
-        outcome_kind = failure_kind if permission_denied else failure_kind
+        outcome_kind = failure_kind if permission_denied else unknown_failure_kind
         LOG.error(
             "state_mutation failed: vuln=%s action=%s run_id=%s "
-            "permission_denied=%s error=%s",
+            "permission_denied=%s outcome=%s error=%s",
             d.vuln_gid,
             action_label.value,
             run_id,
             permission_denied,
+            outcome_kind.value,
             err_text,
             extra={
                 "vuln_gid": d.vuln_gid,

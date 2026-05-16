@@ -51,6 +51,9 @@ _KIND_LABELS = {
     ResolutionKind.DISMISS_FAILED_PERMISSION: "Dismiss failed (permission)",
     ResolutionKind.CONFIRM_FAILED_PERMISSION: "Confirm failed (permission)",
     ResolutionKind.RESOLVE_FAILED_PERMISSION: "Resolve failed (permission)",
+    ResolutionKind.DISMISS_FAILED_UNKNOWN: "Dismiss failed (transient/unknown)",
+    ResolutionKind.CONFIRM_FAILED_UNKNOWN: "Confirm failed (transient/unknown)",
+    ResolutionKind.RESOLVE_FAILED_UNKNOWN: "Resolve failed (transient/unknown)",
 }
 
 

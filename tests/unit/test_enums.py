@@ -31,6 +31,9 @@ def test_resolution_kind_values():
     assert ResolutionKind.DISMISS_FAILED_PERMISSION.value == "DISMISS_FAILED_PERMISSION"
     assert ResolutionKind.CONFIRM_FAILED_PERMISSION.value == "CONFIRM_FAILED_PERMISSION"
     assert ResolutionKind.RESOLVE_FAILED_PERMISSION.value == "RESOLVE_FAILED_PERMISSION"
+    assert ResolutionKind.DISMISS_FAILED_UNKNOWN.value == "DISMISS_FAILED_UNKNOWN"
+    assert ResolutionKind.CONFIRM_FAILED_UNKNOWN.value == "CONFIRM_FAILED_UNKNOWN"
+    assert ResolutionKind.RESOLVE_FAILED_UNKNOWN.value == "RESOLVE_FAILED_UNKNOWN"
 
 
 def test_pipeline_state_values():
