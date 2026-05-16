@@ -162,6 +162,35 @@ operational:
     assert cfg.validate_enabled is False
     assert cfg.report_to_issue == 42
     assert cfg.log_level == "DEBUG"
+    # M8: when not set in YAML, ai_catalog_item_consumer_id stays None
+    # (18.10.x default; the 18.11+ Gate-3 bypass is opt-in).
+    assert cfg.ai_catalog_item_consumer_id is None
+
+
+def test_ai_catalog_item_consumer_id_from_yaml(tmp_path):
+    """M8: triage.ai_catalog_item_consumer_id loads as int."""
+    cfg_path = _write_yaml(
+        tmp_path,
+        "with_consumer.yml",
+        "triage:\n  ai_catalog_item_consumer_id: 12345\n",
+    )
+    cfg = load_config(str(cfg_path))
+    assert cfg.ai_catalog_item_consumer_id == 12345
+
+
+def test_ai_catalog_item_consumer_id_non_int_exits_5(tmp_path):
+    """M8 appsec finding #2: a non-int YAML value exits 5, not tracebacks.
+
+    SPEC §4 exit-5 contract: config errors fail fast at config-load.
+    """
+    cfg_path = _write_yaml(
+        tmp_path,
+        "bad_consumer.yml",
+        "triage:\n  ai_catalog_item_consumer_id: notanumber\n",
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        load_config(str(cfg_path))
+    assert exc_info.value.code == 5
 
 
 def test_non_never_auto_dismiss_exits_5(tmp_path):

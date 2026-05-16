@@ -180,7 +180,36 @@ def test_dismiss_via_fp_flag_calls_mutation_with_five_field_comment(mock_session
 
 
 def test_confirm_and_remediate_calls_confirm_mutation(mock_session):
-    mock_session.post.return_value = _confirm_ok_response()
+    """v0.2 M4: CONFIRM_AND_REMEDIATE issues 3 POSTs per vuln:
+      1. vulnerabilityConfirm GraphQL
+      2. REST POST /api/v4/projects/:id/issues (M4)
+      3. vulnerabilityIssueLinkCreate GraphQL (M4)
+    """
+    issue_create_resp = MagicMock(status_code=201)
+    issue_create_resp.headers = {}
+    issue_create_resp.json.return_value = {
+        "id": 9001,
+        "iid": 1,
+        "web_url": "https://x/issues/1",
+        "title": "Investigate vulnerability: x",
+    }
+    link_resp = MagicMock(status_code=200)
+    link_resp.headers = {}
+    link_resp.json.return_value = {
+        "data": {
+            "vulnerabilityIssueLinkCreate": {
+                "issueLinks": [
+                    {
+                        "id": "gid://gitlab/IssueLink/1",
+                        "linkType": "CREATED",
+                        "issue": {"iid": 1, "webUrl": "https://x/issues/1"},
+                    }
+                ],
+                "errors": [],
+            }
+        }
+    }
+    mock_session.post.side_effect = [_confirm_ok_response(), issue_create_resp, link_resp]
     orch = Orchestrator(_ctx(mock_session))
     vulns = [_vuln("gid://gitlab/Vulnerability/1")]
     triage = [
@@ -205,10 +234,15 @@ def test_confirm_and_remediate_calls_confirm_mutation(mock_session):
     outcomes = orch.resolve(
         vulns, decisions, triage, project_id=42, run_id="testrun-tp"
     )
-    assert len(outcomes) == 1
+    # M4: CONFIRMED + ISSUE_LINKED outcomes.
+    assert len(outcomes) == 2
     assert outcomes[0].kind == ResolutionKind.CONFIRMED
-    body = mock_session.post.call_args.kwargs["json"]
-    comment = body["variables"]["comment"]
+    assert outcomes[1].kind == ResolutionKind.ISSUE_LINKED
+    assert outcomes[1].artifact_url == "https://x/issues/1"
+    # First call is the confirm mutation — assert 5-field comment shape on it.
+    first_call = mock_session.post.call_args_list[0]
+    confirm_body = first_call.kwargs["json"]
+    comment = confirm_body["variables"]["comment"]
     assert "Action: CONFIRM" in comment
     assert "attestation=n/a" in comment  # CONFIRM does not require attestation
 

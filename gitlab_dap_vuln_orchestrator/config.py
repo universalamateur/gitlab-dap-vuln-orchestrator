@@ -89,6 +89,14 @@ class Config:
     poll_timeout_seconds: int = 300
     max_concurrent_flows: int = 3
     agent_privileges_set: str = "standard"
+    # v0.2 M8: 18.11+ Dedicated tenants trip Gate 3 (`Service account is
+    # required`) on the start_workflow path for PAT-authed humans without
+    # composite-identity. Including this consumer id in the POST body
+    # routes through Ai::Catalog::Flows::ExecuteService and pulls the SA
+    # from the registered consumer record. Operator obtains via the admin
+    # UI workflow documented in DAP-AUTH-CONSTRAINTS.md §4. Optional;
+    # unused on 18.10.x.
+    ai_catalog_item_consumer_id: int | None = None
 
     # v0.1.x legacy field; kept for backward compat. v0.2's behavioral knob
     # is `auto_dismiss_fp` below. `auto_dismiss` MUST remain "never" — the
@@ -124,6 +132,13 @@ class Config:
     max_failures: int = 5
     retry_attempts: int = 3
     log_level: str = "INFO"
+    # v0.2 M7: dry-run short-circuits every state-mutating POST/PUT/DELETE
+    # (DAP workflow trigger, vulnerabilityConfirm/Dismiss/Resolve mutations,
+    # REST issue create, vulnerabilityIssueLinkCreate). Read-only stages
+    # (SELECT, TRIAGE poll) still run. The run-report carries a `[DRY RUN]`
+    # watermark so the operator can distinguish the artifact from a live run.
+    # Verified by E16 in `docs/dap-claim-experiments.md`.
+    dry_run: bool = False
 
 
 def _scan_for_token_leak(node: Any, key_path: str = "") -> None:
@@ -324,6 +339,16 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
         cfg.max_concurrent_flows = int(t["max_concurrent_flows"])
     if "agent_privileges_set" in t:
         cfg.agent_privileges_set = str(t["agent_privileges_set"])
+    if "ai_catalog_item_consumer_id" in t and t["ai_catalog_item_consumer_id"] is not None:
+        # SPEC §4 exit-5 contract: YAML int coercion fails fast rather
+        # than tracebacking at runtime (per appsec finding M8 #2).
+        try:
+            cfg.ai_catalog_item_consumer_id = int(t["ai_catalog_item_consumer_id"])
+        except (TypeError, ValueError):
+            _bail(
+                f"Config error: triage.ai_catalog_item_consumer_id="
+                f"{t['ai_catalog_item_consumer_id']!r} is not a valid integer."
+            )
 
     p = data.get("partition") or {}
     if "auto_dismiss" in p:

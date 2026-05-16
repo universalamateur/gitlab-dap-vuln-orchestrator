@@ -78,16 +78,42 @@ def test_run_18_10_select_to_resolve_end_to_end(mock_session, monkeypatch):
             }
         }
     }
+    issue_create_resp = MagicMock(status_code=201)
+    issue_create_resp.headers = {}
+    issue_create_resp.json.return_value = {
+        "id": 9001,
+        "iid": 7,
+        "web_url": "https://x/issues/7",
+        "title": "Investigate vulnerability: …",
+    }
+    link_resp = MagicMock(status_code=200)
+    link_resp.headers = {}
+    link_resp.json.return_value = {
+        "data": {
+            "vulnerabilityIssueLinkCreate": {
+                "issueLinks": [
+                    {
+                        "id": "gid://gitlab/IssueLink/1",
+                        "linkType": "CREATED",
+                        "issue": {"iid": 7, "webUrl": "https://x/issues/7"},
+                    }
+                ],
+                "errors": [],
+            }
+        }
+    }
 
     def _post(url, **kwargs):
         if "/duo_workflows/" in url:
             return trigger_resp
+        if "/api/v4/projects/" in url and url.endswith("/issues"):
+            # M4 REST issue create.
+            return issue_create_resp
         # GraphQL — distinguish by query content in the body.
         body = kwargs.get("json") or {}
         query = body.get("query", "") or ""
         if "VulnState" in query or "resolvedAt" in query:
-            # New post-resolve state re-query — return a stub that says DETECTED
-            # (the test fixture vuln hasn't been "fixed" yet).
+            # Post-action state re-query — fixture vuln hasn't been "fixed" yet.
             state_resp = MagicMock(status_code=200)
             state_resp.headers = {}
             state_resp.json.return_value = {
@@ -104,6 +130,8 @@ def test_run_18_10_select_to_resolve_end_to_end(mock_session, monkeypatch):
             return poll_resp
         if "vulnerabilityConfirm" in query:
             return confirm_resp
+        if "vulnerabilityIssueLinkCreate" in query:
+            return link_resp
         # Default — Stage 1 SELECT.
         return select_resp
 
@@ -115,21 +143,25 @@ def test_run_18_10_select_to_resolve_end_to_end(mock_session, monkeypatch):
     assert record.run_id  # non-empty
     assert record.project_path == "g/p"
     assert record.version.major == 18 and record.version.minor == 10
-    # v0.2 M3: fixture vuln is TP from regex fallback → state machine routes
+    # v0.2 M4: fixture vuln is TP from regex fallback → state machine routes
     # DETECTED+TP → CONFIRM_AND_REMEDIATE → vulnerabilityConfirm mutation →
-    # CONFIRMED outcome. (Pre-M3 v0.1.4 path went via CREATE_ISSUE → ISSUE_LINKED.
-    # The file-grouped CREATE_ISSUE path is M4-deferred per the plan.)
+    # CONFIRMED outcome → render issue body → POST /issues → vulnerabilityIssueLinkCreate
+    # → ISSUE_LINKED outcome. Two outcomes per TP vuln.
     assert len(record.vulns) == 1
     assert len(record.triage) == 1
     assert len(record.decisions) == 1
     assert record.decisions[0].action == PartitionAction.CONFIRM_AND_REMEDIATE
-    assert len(record.outcomes) == 1
+    assert len(record.outcomes) == 2
     assert record.outcomes[0].kind == ResolutionKind.CONFIRMED
-    assert record.outcomes[0].error is None
-    # Stage 5 VALIDATE skips CONFIRMED outcomes (state re-query only fires for
-    # ISSUE_LINKED / MR_CREATED), so no ValidationResult for M3-confirmed vulns.
-    # M4 re-introduces ValidationResult when the issue + dev-flow attach.
-    assert record.validations == []
+    assert record.outcomes[1].kind == ResolutionKind.ISSUE_LINKED
+    assert record.outcomes[1].artifact_url == "https://x/issues/7"
+    assert all(o.error is None for o in record.outcomes)
+    # Stage 5 VALIDATE re-queries ISSUE_LINKED outcomes (the linked-issue
+    # closure depends on MR merge + scanner re-run). The fixture vuln is still
+    # DETECTED, so the validation reflects "awaiting fix merge".
+    assert len(record.validations) == 1
+    assert record.validations[0].post_state == "DETECTED"
+    assert record.validations[0].auto_resolved is False
 
 
 def test_run_id_format_is_timestamped(mock_session, monkeypatch):

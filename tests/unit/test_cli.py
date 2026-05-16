@@ -240,9 +240,9 @@ def test_cli_run_unexpected_error_writes_stub_and_exits_6(monkeypatch, tmp_path)
     assert (run_dirs[0] / "run-report.md").is_file()
 
 
-def test_cli_run_no_dry_run_flag(monkeypatch, tmp_path):
-    """A4: --dry-run flag must not exist in v0.1.2."""
+def test_cli_run_dry_run_flag_advertised(monkeypatch, tmp_path):
+    """v0.2 M7: --dry-run / --no-dry-run flag exists and is operator-visible."""
     runner = CliRunner()
     result = runner.invoke(cli, ["--help"])
-    assert "dry-run" not in result.output
-    assert "dry_run" not in result.output
+    assert "--dry-run" in result.output
+    assert "--no-dry-run" in result.output

@@ -69,6 +69,9 @@ class RunRecord:
     decisions: list[PartitionDecision]
     outcomes: list[ResolutionOutcome]
     validations: list[ValidationResult] = field(default_factory=list)
+    # v0.2 M7: surfaced in the markdown report as a `[DRY RUN]` watermark so
+    # the operator cannot confuse the artifact for a live run.
+    dry_run: bool = False
 
 
 def _make_run_id() -> str:
@@ -96,6 +99,20 @@ class OrchestratorContext:
     retry_attempts: int = 3
     phase: str = "all"
     auto_dismiss_fp: AutoDismissFP = field(default_factory=AutoDismissFP)
+    # v0.2 M8: pass through to WorkflowTrigger to bypass 18.11+ Gate 3.
+    # See DAP-AUTH-CONSTRAINTS.md §4 + E15. Optional; required on 18.11+
+    # Dedicated tenants without composite-identity binding.
+    ai_catalog_item_consumer_id: int | None = None
+    # v0.2 M7: dry-run guard. When True, every state-mutating call is skipped
+    # and a synthetic success outcome is recorded instead. See Config.dry_run.
+    dry_run: bool = False
+    # v0.2 M4 reviewer-compliance BLOCKER #2: operator identity for the issue
+    # body. Set by `cli.py::_build_context` after `/api/v4/user` lookup so the
+    # FCA SYSC 9.1.1R "capable of being reconstituted" requirement is met
+    # (the issue is a stand-alone regulated record when the run-report.json
+    # expires from its 90-day default). Empty when /api/v4/user is unreachable;
+    # the issue body falls back to "<unknown>" rather than blocking the run.
+    pat_user_identity: str = ""
 
 
 class Orchestrator:
@@ -176,4 +193,5 @@ class Orchestrator:
             decisions=decisions,
             outcomes=outcomes,
             validations=validations,
+            dry_run=self.ctx.dry_run,
         )

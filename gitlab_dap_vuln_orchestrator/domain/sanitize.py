@@ -16,9 +16,30 @@ from __future__ import annotations
 import html
 import re
 
-# Strip ASCII control chars except tab/newline/CR; strip DEL.
-_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# Strip ASCII control chars (except tab/newline/CR) and DEL, plus Unicode
+# bidi-override + zero-width characters that survive `html.escape` and enable
+# Trojan-Source-style display swaps on attacker-controlled vuln titles /
+# descriptions (Reviewer-AppSec M4 finding #5). Covered ranges:
+#   ASCII: \x00-\x08, \x0b-\x0c, \x0e-\x1f, \x7f
+#   Zero-width + bidi marks: U+200B..U+200F (ZWSP, ZWNJ, ZWJ, LRM, RLM)
+#   Bidi override: U+202A..U+202E (LRE, RLE, PDF, LRO, RLO)
+#   Isolate marks: U+2066..U+2069 (LRI, RLI, FSI, PDI)
+_CTRL_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f​-‏‪-‮⁦-⁩]"
+)
 _NEWLINE_RE = re.compile(r"[\n\r]+")
+
+# Markdown structural metacharacters that, on a single line of attacker-
+# controlled body content, can spoof headings / lists / code fences and
+# visually swallow legitimate sections (Reviewer-AppSec M4 finding #1+#2).
+# Backslash-escape these at line starts and around fence sequences. Applied
+# by `sanitize_for_markdown_body` only — the audit-comment surface
+# (`sanitize_for_single_field`) collapses newlines so structural-metacharacter
+# injection cannot break out of one line.
+_MD_HEADING_LIST_LINE_START_RE = re.compile(
+    r"^(#{1,6}|[>*+\-]|\d+\.)(\s|$)", re.MULTILINE
+)
+_MD_CODE_FENCE_RE = re.compile(r"(?m)^([`~]{3,})")
 
 # PII redaction patterns — applied BEFORE `sanitize_for_markdown` so the
 # redaction tokens (e.g. `<REDACTED>`) survive HTML-escape unchanged.
@@ -137,6 +158,36 @@ def redact_pii_patterns(text: str | None) -> str:
     for pattern, replacement in _PII_PATTERNS:
         out = pattern.sub(replacement, out)
     return out
+
+
+def sanitize_for_markdown_body(text: str | None, *, max_len: int) -> str:
+    """Sanitize untrusted text destined for a multi-line Markdown section body.
+
+    Same as `sanitize_for_markdown` PLUS escapes Markdown structural
+    metacharacters that the standard sanitizer leaves intact: line-starting
+    `#`/`>`/`*`/`-`/`+`/`<digit>.` (heading + list markers) and triple-fence
+    sequences. Reviewer-AppSec M4 finding #1+#2: a scanner-supplied
+    `vuln.description` containing `\\n### Orchestrator FP-detection reasoning`
+    could otherwise spoof a forged orchestrator section, and a literal
+    ``\\u0060\\u0060\\u0060`` opens a fenced block that visually swallows
+    subsequent legitimate sections.
+
+    Output is bit-identical to `sanitize_for_markdown` on inputs that have no
+    structural metacharacters. The escape uses backslash-prefix (Markdown's
+    standard literal-character mechanism).
+    """
+    if text is None:
+        return ""
+    s = _CTRL_RE.sub("", text)
+    s = _strip_markdown_links(s)
+    # Neutralize heading / list / blockquote line starts.
+    s = _MD_HEADING_LIST_LINE_START_RE.sub(r"\\\1\2", s)
+    # Neutralize code-fence sequences (triple or longer backtick / tilde lines).
+    s = _MD_CODE_FENCE_RE.sub(r"\\\1", s)
+    s = html.escape(s, quote=False)
+    if len(s) > max_len:
+        s = s[:max_len].rstrip() + "..."
+    return s
 
 
 def sanitize_for_single_field(text: str | None, *, max_len: int) -> str:

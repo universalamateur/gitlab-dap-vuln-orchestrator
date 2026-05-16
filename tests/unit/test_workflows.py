@@ -46,3 +46,46 @@ def test_trigger_sast_fp_raises_runtime_error_on_failure(mock_session):
     trig = WorkflowTrigger(client=client, agent_privileges_set="standard")
     with pytest.raises(RuntimeError, match="DAP trigger failed"):
         trig.trigger_sast_fp("gid://gitlab/Vulnerability/1", project_id=42)
+
+
+def test_trigger_sast_fp_omits_consumer_id_when_unset(mock_session):
+    """M8: ai_catalog_item_consumer_id absent from POST body when not configured.
+
+    Default for 18.10.x — no Gate 3, no consumer needed. Sending the field as
+    null would surface in tenant audit logs and confuse the receiving Grape
+    endpoint, so the key is omitted entirely when None.
+    """
+    mock_resp = MagicMock(status_code=201)
+    mock_resp.headers = {}
+    mock_resp.json.return_value = {"id": 7, "session_url": "https://x/7"}
+    mock_session.post.return_value = mock_resp
+
+    client = GitlabClient(host="https://gitlab.com", token="t", session=mock_session)
+    trig = WorkflowTrigger(client=client, agent_privileges_set="standard")
+    trig.trigger_sast_fp("gid://gitlab/Vulnerability/1", project_id=42)
+
+    body = mock_session.post.call_args.kwargs["json"]
+    assert "ai_catalog_item_consumer_id" not in body
+
+
+def test_trigger_sast_fp_includes_consumer_id_when_set(mock_session):
+    """M8: ai_catalog_item_consumer_id present in POST body when configured.
+
+    Required on 18.11+ Dedicated to route through Ai::Catalog::Flows::
+    ExecuteService and bypass Gate 3. See DAP-AUTH-CONSTRAINTS.md §4 + E15.
+    """
+    mock_resp = MagicMock(status_code=201)
+    mock_resp.headers = {}
+    mock_resp.json.return_value = {"id": 7, "session_url": "https://x/7"}
+    mock_session.post.return_value = mock_resp
+
+    client = GitlabClient(host="https://gitlab.com", token="t", session=mock_session)
+    trig = WorkflowTrigger(
+        client=client,
+        agent_privileges_set="standard",
+        ai_catalog_item_consumer_id=12345,
+    )
+    trig.trigger_sast_fp("gid://gitlab/Vulnerability/1", project_id=42)
+
+    body = mock_session.post.call_args.kwargs["json"]
+    assert body["ai_catalog_item_consumer_id"] == 12345

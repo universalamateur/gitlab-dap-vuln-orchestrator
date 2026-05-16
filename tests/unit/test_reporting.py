@@ -60,8 +60,8 @@ def sample_record() -> RunRecord:
     decisions = [
         PartitionDecision(
             vuln_gid="gid://gitlab/Vulnerability/1",
-            action=PartitionAction.CREATE_ISSUE,
-            batch_key="app/users.rb",
+            action=PartitionAction.CONFIRM_AND_REMEDIATE,
+            batch_key=None,
             reason="TP confirmed",
         ),
     ]
@@ -106,7 +106,7 @@ def test_json_render_serializes_enums_as_strings(sample_record):
     out = render_json(sample_record)
     parsed = json.loads(out)
     assert parsed["triage"][0]["classification"] == "TP"
-    assert parsed["decisions"][0]["action"] == "CREATE_ISSUE"
+    assert parsed["decisions"][0]["action"] == "CONFIRM_AND_REMEDIATE"
     assert parsed["outcomes"][0]["kind"] == "ISSUE_LINKED"
     assert parsed["version"]["deployment"] == "dedicated"
 
@@ -130,7 +130,7 @@ def test_markdown_render_per_vuln_table_present(sample_record):
     out = render_markdown(sample_record)
     assert "## Per-vuln outcomes" in out
     assert "CWE-89" in out
-    assert "Issue created" in out
+    assert "Confirmed + remediate" in out
     assert "https://x/issues/7" in out
 
 

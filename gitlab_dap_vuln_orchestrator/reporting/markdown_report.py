@@ -4,6 +4,7 @@ See SPEC.md §3.5 for the layout and §3.6 for the trust boundary.
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 from typing import TYPE_CHECKING
 
@@ -22,10 +23,18 @@ def _classification_label(c: Classification | None) -> str:
     return c.value if c is not None else "—"
 
 
+# v0.2 M7: dry-run watermark. Surfaced at the top of the markdown report
+# so the operator cannot confuse the artifact for a live run. Renders only
+# when the RunRecord carries dry_run=True (see _dry_run_banner).
+_DRY_RUN_BANNER = (
+    "> **[DRY RUN]** — this run skipped every state-mutating call "
+    "(DAP trigger, vulnerabilityConfirm/Dismiss/Resolve, REST issue create, "
+    "vulnerabilityIssueLinkCreate). The counts below show what WOULD have "
+    "happened; the project state is unchanged."
+)
+
+
 _ACTION_LABELS = {
-    PartitionAction.DISMISS_AS_FP: "Auto-dismissed (FP)",
-    PartitionAction.CREATE_ISSUE: "Issue created",
-    PartitionAction.TRIGGER_RESOLVE: "Trigger resolve (V2)",
     PartitionAction.HUMAN_REVIEW: "Human review",
     PartitionAction.DISMISS_VIA_FP_FLAG: "Auto-dismissed (FP flag)",
     PartitionAction.CONFIRM_AND_REMEDIATE: "Confirmed + remediate",
@@ -35,7 +44,7 @@ _ACTION_LABELS = {
 _KIND_LABELS = {
     ResolutionKind.DISMISSED: "Dismissed",
     ResolutionKind.ISSUE_LINKED: "Issue created",
-    ResolutionKind.MR_CREATED: "MR created",
+    ResolutionKind.ISSUE_CREATE_FAILED: "Confirmed but issue creation failed",
     ResolutionKind.HUMAN_DEFERRED: "Human review",
     ResolutionKind.CONFIRMED: "Confirmed",
     ResolutionKind.RESOLVED: "Resolved",
@@ -57,7 +66,7 @@ def _kind_label(k: ResolutionKind) -> str:
 # target. Reviewer-AppSec finding #1: webUrl is a GraphQL string field, not
 # orchestrator-validated; a malicious or misconfigured tenant could return a
 # `javascript:` / `data:` / `file:` value that renders as a dangerous link.
-_SAFE_WEB_URL_RE = __import__("re").compile(r"^https?://", __import__("re").IGNORECASE)
+_SAFE_WEB_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
 
 
 def render_markdown(record: RunRecord) -> str:
@@ -69,6 +78,9 @@ def render_markdown(record: RunRecord) -> str:
     lines: list[str] = []
     lines.append(f"# Orchestrator run {record.run_id}")
     lines.append("")
+    if record.dry_run:
+        lines.append(_DRY_RUN_BANNER)
+        lines.append("")
     project_safe = sanitize_for_markdown(record.project_path, max_len=_TABLE_CELL_LEN)
     lines.append(f"- **Project:** {project_safe}")
     lines.append(
@@ -109,20 +121,24 @@ def _render_counts(record: RunRecord) -> list[str]:
     selected = len(record.vulns)
     triaged = len(record.triage)
     dismissed = counts_by_kind.get(ResolutionKind.DISMISSED, 0)
+    confirmed = counts_by_kind.get(ResolutionKind.CONFIRMED, 0)
     issues = counts_by_kind.get(ResolutionKind.ISSUE_LINKED, 0)
-    mrs = counts_by_kind.get(ResolutionKind.MR_CREATED, 0)
+    resolved = counts_by_kind.get(ResolutionKind.RESOLVED, 0)
     human = counts_by_kind.get(ResolutionKind.HUMAN_DEFERRED, 0)
     errored = sum(1 for o in record.outcomes if o.error)
     header = (
         "| Selected | Triaged | "
         + auto_dismiss_label
-        + " | Issues created (TP) | MRs created (V2) | Deferred to human | Errored |"
+        + " | Confirmed | Issues created (M4) | Resolved | Deferred to human | Errored |"
     )
     return [
         "## Counts",
         header,
-        "|---|---|---|---|---|---|---|",
-        f"| {selected} | {triaged} | {dismissed} | {issues} | {mrs} | {human} | {errored} |",
+        "|---|---|---|---|---|---|---|---|",
+        (
+            f"| {selected} | {triaged} | {dismissed} | {confirmed} "
+            f"| {issues} | {resolved} | {human} | {errored} |"
+        ),
     ]
 
 
@@ -168,29 +184,16 @@ def _render_per_vuln_outcomes(record: RunRecord) -> list[str]:
 
 
 def _render_issues_created(record: RunRecord) -> list[str]:
-    # Group ISSUE_LINKED outcomes by file (via decisions.batch_key).
-    decisions_by_gid = {d.vuln_gid: d for d in record.decisions}
-    by_file: dict[str, list[str]] = {}
-    issue_url_by_file: dict[str, str | None] = {}
-    for o in record.outcomes:
-        if o.kind != ResolutionKind.ISSUE_LINKED:
-            continue
-        d = decisions_by_gid.get(o.vuln_gid)
-        if d is None:
-            continue
-        f = d.batch_key or "__unspecified__"
-        by_file.setdefault(f, []).append(o.vuln_gid)
-        # Same URL across the chunk; record the first non-None.
-        if f not in issue_url_by_file:
-            issue_url_by_file[f] = o.artifact_url
-    if not by_file:
-        return ["## Issues created (file-grouped)", "", "(none)"]
-    rows = ["## Issues created (file-grouped)", ""]
-    for f, gids in by_file.items():
-        url = issue_url_by_file.get(f) or "—"
-        f_safe = sanitize_for_markdown(f, max_len=_TABLE_CELL_LEN)
+    """List the ISSUE_LINKED outcomes (one row per vuln; M4 one-issue-per-vuln)."""
+    issue_outcomes = [o for o in record.outcomes if o.kind == ResolutionKind.ISSUE_LINKED]
+    if not issue_outcomes:
+        return ["## Issues created (one per vuln)", "", "(none)"]
+    rows = ["## Issues created (one per vuln)", ""]
+    for o in issue_outcomes:
+        gid_safe = sanitize_for_markdown(o.vuln_gid, max_len=_TABLE_CELL_LEN)
+        url = o.artifact_url or "—"
         url_safe = sanitize_for_markdown(url, max_len=_TABLE_CELL_LEN)
-        rows.append(f"- `{f_safe}` → {url_safe} ({len(gids)} vulns)")
+        rows.append(f"- {gid_safe} → {url_safe}")
     return rows
 
 

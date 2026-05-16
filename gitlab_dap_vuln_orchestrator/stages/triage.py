@@ -60,6 +60,8 @@ def triage(
     trig = WorkflowTrigger(
         client=ctx.client,
         agent_privileges_set=ctx.agent_privileges_set,
+        ai_catalog_item_consumer_id=ctx.ai_catalog_item_consumer_id,
+        dry_run=ctx.dry_run,
     )
 
     def _one(v: Vulnerability) -> TriageResult:
@@ -69,6 +71,17 @@ def triage(
         reasoning = ""
         flag_status = ""
         flag_confidence_score: float | None = None
+        # M7 dry-run: skip the poll loop too. The workflow was not triggered
+        # so no latestFlag will ever be written for this vuln. Partition will
+        # route the empty classification to HUMAN_REVIEW under dry-run.
+        if ctx.dry_run:
+            return TriageResult(
+                vuln_gid=v.gid,
+                classification=None,
+                reasoning_text="[DRY RUN - trigger skipped]",
+                ai_session_url=session_url,
+                latency_seconds=time.time() - t0,
+            )
         for _ in range(ctx.poll_timeout_seconds // 5):
             time.sleep(5)
             data = ctx.client.graphql(VULN_POLL_QUERY, {"id": v.gid})

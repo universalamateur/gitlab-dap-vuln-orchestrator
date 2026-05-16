@@ -11,33 +11,44 @@ class Classification(str, Enum):
 
 
 class PartitionAction(str, Enum):
-    # v0.1.x actions — kept for backward compat with existing v0.1.4
-    # carry-over partition logic. v0.2 M3 adds the per-vuln variants
-    # below; tests touching the deprecated names continue to pass until
-    # M4 (which lands the one-issue-per-vuln model and obsoletes
-    # CREATE_ISSUE's file-grouped batch_key).
-    DISMISS_AS_FP = "DISMISS_AS_FP"
-    CREATE_ISSUE = "CREATE_ISSUE"
-    TRIGGER_RESOLVE = "TRIGGER_RESOLVE"
+    """The four partition actions of the v0.2 state machine.
+
+    v0.1.x file-grouped actions (`DISMISS_AS_FP`, `CREATE_ISSUE`,
+    `TRIGGER_RESOLVE`) were dropped in v0.2.0-alpha2 (M4) once the
+    one-issue-per-vuln model landed and the legacy `_resolve_legacy_actions`
+    branch was removed (V0.2-PUNCHLIST §23).
+    """
+
     HUMAN_REVIEW = "HUMAN_REVIEW"
-    # v0.2 M3 — per-vuln state-machine actions. Map to the matching
-    # GraphQL mutation in `orchestrator.py::resolve`.
     DISMISS_VIA_FP_FLAG = "DISMISS_VIA_FP_FLAG"
     CONFIRM_AND_REMEDIATE = "CONFIRM_AND_REMEDIATE"
     RESOLVE_DETECTED_GONE = "RESOLVE_DETECTED_GONE"
 
 
 class ResolutionKind(str, Enum):
+    """The terminal outcomes the resolve stage records per vuln.
+
+    `MR_CREATED` was dropped in v0.2.0-alpha2 (M4) — the v0.1.x V2 path that
+    produced it (`TRIGGER_RESOLVE` → MR auto-fire) is gone. M5+ may re-add
+    a similar outcome once `resolve_sast_vulnerability/v1` auto-fire detection
+    ships.
+    """
+
     DISMISSED = "DISMISSED"
     ISSUE_LINKED = "ISSUE_LINKED"
-    MR_CREATED = "MR_CREATED"
     HUMAN_DEFERRED = "HUMAN_DEFERRED"
-    # v0.2 M3 — terminal-state outcomes from the new mutations.
     CONFIRMED = "CONFIRMED"
     RESOLVED = "RESOLVED"
-    # v0.2 M3 — permission-denial outcomes. Surface in run-report so the
-    # operator sees the gap (Developer-role PAT cannot call state mutations
-    # per DAP-AUTH-CONSTRAINTS.md §3.8.1); route to next run.
+    # v0.2 M4 reviewer-peer-dev BLOCKER #2: distinct outcome for the case
+    # where vulnerabilityConfirm succeeded but issue creation failed. The vuln
+    # IS in CONFIRMED state on the server, so a re-run won't re-trigger
+    # CONFIRM_AND_REMEDIATE under current partition rules. Surfacing the gap
+    # explicitly lets the operator know an issue still needs to be created
+    # manually (or via a follow-up re-attempt rule landed in M4.x).
+    ISSUE_CREATE_FAILED = "ISSUE_CREATE_FAILED"
+    # Permission-denial outcomes. Surface in run-report so the operator sees
+    # the gap (Developer-role PAT cannot call state mutations per
+    # DAP-AUTH-CONSTRAINTS.md §3.8.1); route to next run.
     DISMISS_FAILED_PERMISSION = "DISMISS_FAILED_PERMISSION"
     CONFIRM_FAILED_PERMISSION = "CONFIRM_FAILED_PERMISSION"
     RESOLVE_FAILED_PERMISSION = "RESOLVE_FAILED_PERMISSION"

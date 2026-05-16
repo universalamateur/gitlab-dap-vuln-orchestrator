@@ -5,11 +5,10 @@ ValueError guards (those behaviors are gated by `auto_dismiss_fp` now) and
 adds phase-aware routing to the new per-vuln state-machine actions
 (`DISMISS_VIA_FP_FLAG`, `CONFIRM_AND_REMEDIATE`, `RESOLVE_DETECTED_GONE`).
 
-Old action enum values (`DISMISS_AS_FP`, `CREATE_ISSUE`, `TRIGGER_RESOLVE`,
-`HUMAN_REVIEW`) are kept as deprecated values on the enum so v0.1.4
-carry-over callers that construct `PartitionDecision` directly (e.g.
-`tests/integration/test_resolve.py`) keep working; the orchestrator's
-`resolve()` stage routes both old and new actions until M4 lands.
+The v0.2 M4 cut (V0.2-PUNCHLIST §23) dropped the deprecated v0.1.x action
+values (`DISMISS_AS_FP`, `CREATE_ISSUE`, `TRIGGER_RESOLVE`) once the
+one-issue-per-vuln model + legacy `_resolve_legacy_actions` branch went
+away. `HUMAN_REVIEW` is the only carry-over from the original set.
 """
 from __future__ import annotations
 

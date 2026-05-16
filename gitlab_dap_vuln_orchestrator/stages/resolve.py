@@ -1,43 +1,44 @@
-"""Stage 4: RESOLVE — execute the state-mutation surface per partition action.
+"""Stage 4: RESOLVE — execute the per-vuln state-transition mutations + (M4)
+one-issue-per-vuln creation for CONFIRM_AND_REMEDIATE.
 
-v0.2 M3 ships the per-vuln state-machine paths (`DISMISS_VIA_FP_FLAG` /
-`CONFIRM_AND_REMEDIATE` / `RESOLVE_DETECTED_GONE`). The v0.1.x legacy
-file-grouped branches (`DISMISS_AS_FP` / `CREATE_ISSUE` / `TRIGGER_RESOLVE`)
-remain handled for backward compat with tests that manually construct those
-decisions; partition() no longer emits them. Final prune lands with M4
-per V0.2-PUNCHLIST §23.
+v0.2 M3 shipped the per-vuln state-machine paths (`DISMISS_VIA_FP_FLAG` /
+`CONFIRM_AND_REMEDIATE` / `RESOLVE_DETECTED_GONE`). v0.2 M4 extends
+`CONFIRM_AND_REMEDIATE`: after `vulnerabilityConfirm` succeeds, the
+orchestrator renders the UI-shape issue body (per
+`docs/dap-fp-flow-behavior.md` §7 trace), creates the issue via REST `POST
+/api/v4/projects/:id/issues`, and links the vuln↔issue via GraphQL
+`vulnerabilityIssueLinkCreate`. The v0.1.x file-grouped legacy branches
+(`DISMISS_AS_FP` / `CREATE_ISSUE` / `TRIGGER_RESOLVE`) are removed in this
+milestone per V0.2-PUNCHLIST §23.
+
+`developer/v1` workflow trigger is NOT wired in this M4 cut — it remains
+gated on E10/E11 live verification on `fixture-instance` (18.10.5). When that
+lands, the resolve stage gains a `WorkflowTrigger.trigger_developer_v1`
+call after the link succeeds.
 """
 from __future__ import annotations
 
+import datetime
 import logging
 from typing import TYPE_CHECKING
 
 from .. import __version__
+from ..api.issues import IssueAPI
 from ..api.mutations import (
     CONFIRM_VULN,
-    CREATE_ISSUE_FROM_VULNS,
     DISMISS_VULN_FP,
-    DISMISS_VULNS_BULK,
     RESOLVE_VULN,
 )
 from ..domain import PartitionAction, ResolutionKind
 from ..domain.audit import AuditAction, format_mutation_comment
-from ..domain.sanitize import sanitize_for_markdown, sanitize_title
 from ..domain.triage import PartitionDecision
 from ..domain.vulnerability import Vulnerability
+from ..reporting.issue_body_template import render_issue_body, render_issue_title
 
 if TYPE_CHECKING:
     from ..orchestrator import Orchestrator, ResolutionOutcome, TriageResult
 
 LOG = logging.getLogger(__name__)
-
-_BULK_LIMIT = 100
-
-
-def _chunked(seq: list, n: int):
-    """Yield successive ``n``-sized chunks from ``seq``."""
-    for i in range(0, len(seq), n):
-        yield seq[i : i + n]
 
 
 def _is_permission_error(errors: list) -> bool:
@@ -69,20 +70,17 @@ def resolve(
     outcomes: list[ResolutionOutcome] = []
     reasoning_by_gid = {tr.vuln_gid: tr.reasoning_text for tr in triage_results}
     flag_score_by_gid = {tr.vuln_gid: tr.flag_confidence_score for tr in triage_results}
+    vuln_by_gid = {v.gid: v for v in vulns}
 
-    # v0.1.x legacy paths — partition() no longer emits these, but tests
-    # construct PartitionDecision objects directly. Removed per V0.2-PUNCHLIST
-    # §23 when M4 lands the one-issue-per-vuln replacement.
-    outcomes.extend(_resolve_legacy_actions(
-        orch=orch,
-        decisions=decisions,
-        reasoning_by_gid=reasoning_by_gid,
-        project_id=project_id,
-        run_id=run_id,
-        outcome_cls=ResolutionOutcome,
-    ))
+    issues = IssueAPI(client=orch.ctx.client)
+    if orch.ctx.dry_run:
+        LOG.warning(
+            "dry_run=True: all state-mutating calls (DAP trigger, "
+            "vulnerabilityConfirm/Dismiss/Resolve, REST issue create, "
+            "vulnerabilityIssueLinkCreate) will be SKIPPED. Outcomes are "
+            "synthetic for run-report purposes only."
+        )
 
-    # v0.2 M3 — per-vuln state-transition mutations.
     for d in decisions:
         if d.action == PartitionAction.DISMISS_VIA_FP_FLAG:
             outcomes.append(
@@ -102,25 +100,51 @@ def resolve(
                 )
             )
         elif d.action == PartitionAction.CONFIRM_AND_REMEDIATE:
-            # M3 ships the confirm half; M4 will follow up with issue +
-            # developer-flow. The outcome is CONFIRMED rather than
-            # ISSUE_LINKED so the run-report cleanly shows "M3 work done,
-            # M4 remediation pending" until M4 lands.
-            outcomes.append(
-                _mutate_state(
-                    orch=orch,
-                    d=d,
-                    mutation=CONFIRM_VULN,
-                    action_label=AuditAction.CONFIRM,
-                    success_kind=ResolutionKind.CONFIRMED,
-                    failure_kind=ResolutionKind.CONFIRM_FAILED_PERMISSION,
-                    run_id=run_id,
-                    attestation_ref=None,  # CONFIRM does not require attestation
-                    rationale=d.reason,
-                    result_key="vulnerabilityConfirm",
-                    outcome_cls=ResolutionOutcome,
-                )
+            confirm_outcome = _mutate_state(
+                orch=orch,
+                d=d,
+                mutation=CONFIRM_VULN,
+                action_label=AuditAction.CONFIRM,
+                success_kind=ResolutionKind.CONFIRMED,
+                failure_kind=ResolutionKind.CONFIRM_FAILED_PERMISSION,
+                run_id=run_id,
+                attestation_ref=None,
+                rationale=d.reason,
+                result_key="vulnerabilityConfirm",
+                outcome_cls=ResolutionOutcome,
             )
+            outcomes.append(confirm_outcome)
+            # M4: only attempt issue creation if the CONFIRM mutation succeeded.
+            # CONFIRM_FAILED_PERMISSION is the most common failure path — without
+            # state authority the orchestrator should not create a follow-up issue.
+            if confirm_outcome.kind == ResolutionKind.CONFIRMED:
+                vuln = vuln_by_gid.get(d.vuln_gid)
+                if vuln is None:
+                    LOG.warning(
+                        "CONFIRM_AND_REMEDIATE: no vuln in vuln_by_gid for %s; "
+                        "emitting HUMAN_DEFERRED so the gap is visible in the run-report",
+                        d.vuln_gid,
+                    )
+                    outcomes.append(
+                        ResolutionOutcome(
+                            d.vuln_gid,
+                            ResolutionKind.HUMAN_DEFERRED,
+                            None,
+                            "internal: vuln missing from vuln_by_gid",
+                        )
+                    )
+                else:
+                    issue_outcome = _create_and_link_issue(
+                        orch=orch,
+                        issues=issues,
+                        vuln=vuln,
+                        fp_reasoning=reasoning_by_gid.get(d.vuln_gid, ""),
+                        confidence_score=flag_score_by_gid.get(d.vuln_gid),
+                        project_id=project_id,
+                        run_id=run_id,
+                        outcome_cls=ResolutionOutcome,
+                    )
+                    outcomes.append(issue_outcome)
         elif d.action == PartitionAction.RESOLVE_DETECTED_GONE:
             outcomes.append(
                 _mutate_state(
@@ -137,10 +161,7 @@ def resolve(
                     outcome_cls=ResolutionOutcome,
                 )
             )
-
-    # HUMAN_REVIEW gets recorded.
-    for d in decisions:
-        if d.action == PartitionAction.HUMAN_REVIEW:
+        elif d.action == PartitionAction.HUMAN_REVIEW:
             outcomes.append(
                 ResolutionOutcome(d.vuln_gid, ResolutionKind.HUMAN_DEFERRED, None)
             )
@@ -148,104 +169,137 @@ def resolve(
     return outcomes
 
 
-def _resolve_legacy_actions(
+def _create_and_link_issue(
     *,
     orch: Orchestrator,
-    decisions: list[PartitionDecision],
-    reasoning_by_gid: dict[str, str],
+    issues: IssueAPI,
+    vuln: Vulnerability,
+    fp_reasoning: str,
+    confidence_score: float | None,
     project_id: int,
     run_id: str,
     outcome_cls: type,
-) -> list:
-    """Legacy v0.1.x DISMISS_AS_FP / CREATE_ISSUE / TRIGGER_RESOLVE handlers.
+):
+    """Render the UI-shape body + POST the issue + link the vuln to it.
 
-    These are no longer emitted by `partition()` since the v0.2 M3 state
-    machine landed. They remain executable for backward compat with tests
-    that manually construct decisions of these legacy actions. The whole
-    branch is removed once M4 ships the one-issue-per-vuln replacement
-    (V0.2-PUNCHLIST §23).
+    M4 emits a separate outcome per vuln for the issue-creation result so the
+    run-report distinguishes "CONFIRM succeeded, issue creation failed"
+    (`ISSUE_CREATE_FAILED`) from "everything succeeded" (`ISSUE_LINKED`).
+    The reviewer-peer-dev M4 BLOCKER #2 framing: routing this failure to
+    HUMAN_DEFERRED loses the "vuln IS confirmed on server but no issue exists"
+    signal — partition logic on the next run won't re-trigger CONFIRM_AND_REMEDIATE
+    for an already-CONFIRMED vuln, so the operator silently loses follow-up.
     """
-    outcomes: list = []
-    dismiss_ids = [d.vuln_gid for d in decisions if d.action == PartitionAction.DISMISS_AS_FP]
-    issue_buckets: dict[str, list[str]] = {}
-    for d in decisions:
-        if d.action == PartitionAction.CREATE_ISSUE:
-            issue_buckets.setdefault(d.batch_key or "__unspecified__", []).append(d.vuln_gid)
-
-    for chunk in _chunked(dismiss_ids, _BULK_LIMIT):
-        excerpt_raw = reasoning_by_gid.get(chunk[0], "") if chunk else ""
-        excerpt = sanitize_for_markdown(excerpt_raw, max_len=2000)
-        comment = f"Triaged by gitlab-dap-vuln-orchestrator {run_id}: {excerpt}"
-        data = orch.ctx.client.graphql(
-            DISMISS_VULNS_BULK,
-            {"ids": chunk, "reason": "FALSE_POSITIVE", "comment": comment},
+    decision_iso_utc = (
+        datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat() + "Z"
+    ).replace("+00:00", "")
+    title = render_issue_title(vuln)
+    body = render_issue_body(
+        vuln,
+        fp_reasoning=fp_reasoning,
+        run_id=run_id,
+        orchestrator_version=__version__,
+        confidence_score=confidence_score,
+        decision_iso_utc=decision_iso_utc,
+        attested_by=orch.ctx.pat_user_identity,
+    )
+    if orch.ctx.dry_run:
+        LOG.info(
+            "dry_run: SKIP issue_create vuln=%s run_id=%s (body_len=%d, title_len=%d)",
+            vuln.gid,
+            run_id,
+            len(body),
+            len(title),
+            extra={"vuln_gid": vuln.gid, "run_id": run_id, "stage": "issue_create_skipped"},
         )
-        errs = ((data or {}).get("vulnerabilitiesDismiss") or {}).get("errors") or []
-        err_msg = "; ".join(errs) or None
-        for gid in chunk:
-            outcomes.append(
-                outcome_cls(gid, ResolutionKind.DISMISSED, None, err_msg)
-            )
+        return outcome_cls(
+            vuln.gid,
+            ResolutionKind.ISSUE_LINKED,
+            "[DRY RUN - issue not created]",
+            None,
+        )
 
-    gql_project_id = f"gid://gitlab/Project/{project_id}"
-    for _file, ids in issue_buckets.items():
-        chunks = list(_chunked(ids, _BULK_LIMIT))
-        n = len(chunks)
-        for i, chunk in enumerate(chunks, start=1):
-            data = orch.ctx.client.graphql(
-                CREATE_ISSUE_FROM_VULNS,
-                {"projectId": gql_project_id, "ids": chunk},
-            )
-            payload = (data or {}).get("vulnerabilitiesCreateIssue") or {}
-            issue = payload.get("issue") or {}
-            url = issue.get("webUrl")
-            errs = payload.get("errors") or []
-            err_msg = "; ".join(errs) or None
-            if n > 1 and issue.get("iid") and not err_msg:
-                _suffix_issue_title(
-                    orch=orch,
-                    project_id=project_id,
-                    issue_iid=int(issue["iid"]),
-                    original_title=issue.get("title") or "",
-                    suffix=f"({i} of {n})",
-                )
-            for gid in chunk:
-                outcomes.append(
-                    outcome_cls(gid, ResolutionKind.ISSUE_LINKED, url, err_msg)
-                )
-
-    for d in decisions:
-        if d.action == PartitionAction.TRIGGER_RESOLVE:
-            LOG.warning(
-                "TRIGGER_RESOLVE on %s: V2 path not active in v0.2; "
-                "emitting HUMAN_DEFERRED for vuln %s",
-                orch.ctx.version.raw,
-                d.vuln_gid,
-            )
-            outcomes.append(
-                outcome_cls(d.vuln_gid, ResolutionKind.HUMAN_DEFERRED, None)
-            )
-    return outcomes
-
-
-def _suffix_issue_title(
-    *,
-    orch: Orchestrator,
-    project_id: int,
-    issue_iid: int,
-    original_title: str,
-    suffix: str,
-) -> None:
-    """E5: append `(k of N)` suffix to a chunked issue title via REST."""
-    path = f"/api/v4/projects/{project_id}/issues/{issue_iid}"
-    new_title = f"{sanitize_title(original_title, max_len=200)} {suffix}".strip()
     try:
-        resp = orch.ctx.client.rest_put(path, json={"title": new_title})
-    except Exception as exc:
-        LOG.warning("Issue title suffix failed for !%d: %s", issue_iid, exc)
-        return
-    if resp.status_code >= 400:
-        LOG.warning("Issue title suffix HTTP %d for !%d", resp.status_code, issue_iid)
+        created = issues.create_issue(
+            project_id=project_id,
+            title=title,
+            description=body,
+            confidential=True,
+        )
+    except RuntimeError as exc:
+        LOG.error(
+            "issue_create_failed vuln=%s run_id=%s error=%s",
+            vuln.gid,
+            run_id,
+            exc,
+            extra={"vuln_gid": vuln.gid, "run_id": run_id, "stage": "issue_create"},
+        )
+        # Peer-dev M4 BLOCKER #2: ISSUE_CREATE_FAILED (not HUMAN_DEFERRED) so
+        # the run-report counts the orphaned-CONFIRMED case explicitly.
+        return outcome_cls(vuln.gid, ResolutionKind.ISSUE_CREATE_FAILED, None, str(exc))
+
+    issue_web_url = created.get("web_url") or ""
+    issue_id = created.get("id")
+    # REST `/issues` returns `id` as the global numeric id. Per
+    # reviewer-peer-dev M4 NB #3 + appsec L4: refuse the cast if the response
+    # shape is unexpected rather than passing a stringified value to the
+    # GraphQL link mutation.
+    if not isinstance(issue_id, int):
+        msg = (
+            f"REST issue create returned non-int id={issue_id!r} "
+            f"(type={type(issue_id).__name__}); cannot construct IssueID GID. "
+            "Surfacing ISSUE_CREATE_FAILED with the issue web_url so the "
+            "operator can link manually."
+        )
+        LOG.error(
+            "issue_id_unexpected_shape vuln=%s run_id=%s issue_url=%s",
+            vuln.gid,
+            run_id,
+            issue_web_url,
+            extra={"vuln_gid": vuln.gid, "run_id": run_id, "stage": "issue_create"},
+        )
+        return outcome_cls(
+            vuln.gid, ResolutionKind.ISSUE_CREATE_FAILED, issue_web_url, msg
+        )
+    issue_gid_str = f"gid://gitlab/Issue/{issue_id}"
+
+    try:
+        link_payload = issues.link_vuln_to_issue(
+            issue_gid=issue_gid_str, vuln_gid=vuln.gid
+        )
+    except RuntimeError as exc:
+        LOG.warning(
+            "vuln_issue_link_failed vuln=%s issue=%s run_id=%s error=%s",
+            vuln.gid,
+            issue_web_url,
+            run_id,
+            exc,
+            extra={"vuln_gid": vuln.gid, "run_id": run_id, "stage": "issue_link"},
+        )
+        # Issue exists but link failed — surface the URL so the operator can
+        # recover. The link failure is non-blocking in M4 (the issue tracks
+        # the vuln by content); E9 verifies the link behavior live.
+        return outcome_cls(vuln.gid, ResolutionKind.ISSUE_LINKED, issue_web_url, str(exc))
+
+    errs = link_payload.get("errors") or []
+    err_msg = "; ".join(str(e) for e in errs) or None
+    if err_msg:
+        LOG.warning(
+            "vuln_issue_link_errors vuln=%s issue=%s run_id=%s errors=%s",
+            vuln.gid,
+            issue_web_url,
+            run_id,
+            err_msg,
+            extra={"vuln_gid": vuln.gid, "run_id": run_id, "stage": "issue_link"},
+        )
+    LOG.info(
+        "issue_created_and_linked vuln=%s issue=%s run_id=%s",
+        vuln.gid,
+        issue_web_url,
+        run_id,
+        extra={"vuln_gid": vuln.gid, "run_id": run_id, "stage": "issue_link"},
+    )
+    return outcome_cls(vuln.gid, ResolutionKind.ISSUE_LINKED, issue_web_url, err_msg)
 
 
 def _mutate_state(
@@ -277,6 +331,22 @@ def _mutate_state(
         rationale=rationale,
         confidence_score=confidence_score,
     )
+    if orch.ctx.dry_run:
+        LOG.info(
+            "dry_run: SKIP %s mutation vuln=%s run_id=%s "
+            "(would have posted %d-char comment)",
+            action_label.value,
+            d.vuln_gid,
+            run_id,
+            len(comment),
+            extra={
+                "vuln_gid": d.vuln_gid,
+                "action": action_label.value,
+                "run_id": run_id,
+                "stage": "state_mutation_skipped",
+            },
+        )
+        return ResolutionOutcome(d.vuln_gid, success_kind, None, None)
     data = orch.ctx.client.graphql(mutation, {"id": d.vuln_gid, "comment": comment})
     payload = (data or {}).get(result_key) or {}
     errs = payload.get("errors") or []

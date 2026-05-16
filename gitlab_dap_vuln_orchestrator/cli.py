@@ -81,6 +81,20 @@ def _build_context(cfg: Config) -> OrchestratorContext:
     # Exits 6 (SoD violation) or 5 (cannot verify identity) on failure.
     check_separation_of_duties(cfg.auto_dismiss_fp, client)
 
+    # v0.2 M4 reviewer-compliance BLOCKER #2: cache the PAT-user identity
+    # (preferring `username`, falling back to `name` then `email`) so the
+    # issue body in `_create_and_link_issue` carries the operator identity
+    # without re-querying `/api/v4/user` per vuln. Best-effort; empty if the
+    # lookup fails (the body falls back to `recorded_by` line omission).
+    pat_user_identity = ""
+    try:
+        user = client.current_user()
+        pat_user_identity = (
+            user.get("username") or user.get("name") or user.get("email") or ""
+        )
+    except Exception as exc:
+        LOG.warning("could not resolve PAT-user identity for issue-body: %s", exc)
+
     # Reviewer-Compliance finding #2: surface the UK FCA SYSC 9.1.1R 5-year
     # retention mismatch when auto_dismiss_fp.mode=attested is set without a
     # records-retention override. Also emit a structured LOG.warning per
@@ -121,6 +135,9 @@ def _build_context(cfg: Config) -> OrchestratorContext:
         retry_attempts=cfg.retry_attempts,
         auto_dismiss_fp=cfg.auto_dismiss_fp,
         phase=cfg.phase,
+        ai_catalog_item_consumer_id=cfg.ai_catalog_item_consumer_id,
+        dry_run=cfg.dry_run,
+        pat_user_identity=pat_user_identity,
     )
 
 
@@ -184,6 +201,19 @@ def _exit_code_for_record(record: RunRecord) -> int:
                    "phases (partial until M6 — currently runs fp-only).")
 @click.option("--dap-concurrency", "dap_concurrency", type=int, default=None,
               help="Max concurrent DAP triggers. Default: 3.")
+@click.option("--ai-catalog-item-consumer-id", "ai_catalog_item_consumer_id",
+              type=int, default=None,
+              help="AI Catalog item-consumer id for the project's foundational "
+                   "flow. REQUIRED on 18.11+ Dedicated tenants without "
+                   "composite-identity binding (otherwise Gate 3 trips: "
+                   "'Service account is required'). Obtain via the admin UI "
+                   "registration step — see DAP-AUTH-CONSTRAINTS.md §4. "
+                   "Unused on 18.10.x.")
+@click.option("--dry-run/--no-dry-run", "dry_run", default=None,
+              help="Skip all state-mutating calls (DAP trigger, vuln mutations, "
+                   "REST issue create, vuln-issue link). Read-only stages still "
+                   "run. The run-report carries a [DRY RUN] watermark. Verify "
+                   "via E16: GraphQL vuln-count before/after is unchanged.")
 @click.option("--verbose", is_flag=True, default=False,
               help="Set log level to DEBUG.")
 @click.pass_context
@@ -198,6 +228,8 @@ def cli(
     auto_dismiss: str | None,
     phase: str | None,
     dap_concurrency: int | None,
+    ai_catalog_item_consumer_id: int | None,
+    dry_run: bool | None,
     verbose: bool,
 ) -> None:
     """gitlab-dap-vuln-orchestrator — drive DAP foundational flows over a vuln report."""
@@ -233,6 +265,26 @@ def cli(
         cfg.max_concurrent_flows = dap_concurrency
     elif os.environ.get("DAP_CONCURRENCY"):
         cfg.max_concurrent_flows = int(os.environ["DAP_CONCURRENCY"])
+    if dry_run is not None:
+        cfg.dry_run = dry_run
+    elif os.environ.get("DRY_RUN", "").lower() in ("1", "true", "yes"):
+        cfg.dry_run = True
+    if ai_catalog_item_consumer_id is not None:
+        cfg.ai_catalog_item_consumer_id = ai_catalog_item_consumer_id
+    elif os.environ.get("AI_CATALOG_ITEM_CONSUMER_ID"):
+        # Wrap in try/except for SPEC §4 exit-5 contract parity
+        # (per appsec finding M8 #2). Click's `type=int` handles the
+        # CLI path; the env var path needs the same hygiene.
+        env_val = os.environ["AI_CATALOG_ITEM_CONSUMER_ID"]
+        try:
+            cfg.ai_catalog_item_consumer_id = int(env_val)
+        except ValueError:
+            click.echo(
+                f"Configuration error: AI_CATALOG_ITEM_CONSUMER_ID={env_val!r} "
+                "is not a valid integer.",
+                err=True,
+            )
+            sys.exit(5)
 
     log_level = "DEBUG" if verbose else os.environ.get("LOG_LEVEL", cfg.log_level)
     _configure_logging(log_level)

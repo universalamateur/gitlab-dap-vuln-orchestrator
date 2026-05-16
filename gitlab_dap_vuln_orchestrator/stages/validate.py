@@ -3,9 +3,10 @@
 In the v0.2 M3 state machine, terminal-state outcomes (`DISMISSED`,
 `CONFIRMED`, `RESOLVED`) are already authoritative — the GraphQL mutation
 response carried the new state. Re-querying via GraphQL is only useful for
-`ISSUE_LINKED` / `MR_CREATED` outcomes whose terminal state depends on a
-downstream event (scanner re-run, MR merge). M4 re-introduces `ISSUE_LINKED`;
-until then `validate()` is effectively a no-op against production input.
+`ISSUE_LINKED` outcomes whose terminal state depends on a downstream event
+(MR merge → scanner re-run → `vulnerabilityResolve`). M5+ extends this to
+include the `aiWorkflows` auto-fire detection (E12) and the auto-resolve
+sweep (E13/E18).
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ def validate(
         return []
     results: list[ValidationResult] = []
     for o in outcomes:
-        if o.kind not in (ResolutionKind.ISSUE_LINKED, ResolutionKind.MR_CREATED):
+        if o.kind != ResolutionKind.ISSUE_LINKED:
             continue
         data = orch.ctx.client.graphql(VULN_STATE_QUERY, {"id": o.vuln_gid})
         vrec = (data or {}).get("vulnerability") or {}
