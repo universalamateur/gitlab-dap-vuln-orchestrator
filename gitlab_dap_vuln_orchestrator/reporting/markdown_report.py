@@ -90,6 +90,14 @@ def render_markdown(record: RunRecord) -> str:
         f"- **GitLab version:** {record.version.major}.{record.version.minor}."
         f"{record.version.patch} ({record.version.deployment.value})"
     )
+    if record.orchestrator_version:
+        lines.append(f"- **Orchestrator version:** {record.orchestrator_version}")
+    if record.pat_user_identity:
+        executor = sanitize_for_markdown(record.pat_user_identity, max_len=_TABLE_CELL_LEN)
+        executor_line = f"- **Executor (PAT user):** {executor}"
+        if record.pat_user_id is not None:
+            executor_line += f" (id={record.pat_user_id})"
+        lines.append(executor_line)
     # TODO(v0.2): record start_at / finish_at on RunRecord and add Duration line here.
     lines.append("")
 

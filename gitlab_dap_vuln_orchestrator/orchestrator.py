@@ -72,6 +72,18 @@ class RunRecord:
     # v0.2 M7: surfaced in the markdown report as a `[DRY RUN]` watermark so
     # the operator cannot confuse the artifact for a live run.
     dry_run: bool = False
+    # v0.2 alpha8 reviewer-secops finding #2 (HIGH): persist the executor's
+    # identity on the JSON-tier run-report so SOC reconstruction "user X
+    # executed run Y" survives even if the GitLab issue body (the other
+    # actor-bearing surface) is deleted or edited. Captured from
+    # `/api/v4/user` at run start via `OrchestratorContext.pat_user_identity`
+    # + the cached user-id when available.
+    pat_user_identity: str = ""
+    pat_user_id: int | None = None
+    # v0.2 alpha8: orchestrator version captured at write time, for tamper-
+    # evident audit-chain reading (cross-references the same value embedded
+    # in every 5-field audit comment posted by this run).
+    orchestrator_version: str = ""
 
 
 def _make_run_id() -> str:
@@ -113,6 +125,11 @@ class OrchestratorContext:
     # expires from its 90-day default). Empty when /api/v4/user is unreachable;
     # the issue body falls back to "<unknown>" rather than blocking the run.
     pat_user_identity: str = ""
+    # v0.2 alpha8 reviewer-secops finding #2 (HIGH): cache the PAT user's
+    # numeric id alongside the identity string so the JSON-tier run-report
+    # carries both a stable identifier (id) and a human-readable
+    # identifier (username). None when /api/v4/user is unreachable.
+    pat_user_id: int | None = None
 
 
 class Orchestrator:
@@ -184,6 +201,7 @@ class Orchestrator:
             vulns, decisions, triage, project_id=project_id, run_id=run_id
         )
         validations = self.validate(outcomes, skip=not self.ctx.validate_enabled)
+        from . import __version__ as _orch_version
         return RunRecord(
             run_id=run_id,
             project_path=self.ctx.project_path,
@@ -194,4 +212,7 @@ class Orchestrator:
             outcomes=outcomes,
             validations=validations,
             dry_run=self.ctx.dry_run,
+            pat_user_identity=self.ctx.pat_user_identity,
+            pat_user_id=self.ctx.pat_user_id,
+            orchestrator_version=_orch_version,
         )

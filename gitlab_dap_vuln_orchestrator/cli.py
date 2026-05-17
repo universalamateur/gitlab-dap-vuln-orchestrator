@@ -87,11 +87,15 @@ def _build_context(cfg: Config) -> OrchestratorContext:
     # without re-querying `/api/v4/user` per vuln. Best-effort; empty if the
     # lookup fails (the body falls back to `recorded_by` line omission).
     pat_user_identity = ""
+    pat_user_id: int | None = None
     try:
         user = client.current_user()
         pat_user_identity = (
             user.get("username") or user.get("name") or user.get("email") or ""
         )
+        raw_id = user.get("id")
+        if isinstance(raw_id, int):
+            pat_user_id = raw_id
     except Exception as exc:
         LOG.warning("could not resolve PAT-user identity for issue-body: %s", exc)
 
@@ -138,6 +142,7 @@ def _build_context(cfg: Config) -> OrchestratorContext:
         ai_catalog_item_consumer_id=cfg.ai_catalog_item_consumer_id,
         dry_run=cfg.dry_run,
         pat_user_identity=pat_user_identity,
+        pat_user_id=pat_user_id,
     )
 
 
