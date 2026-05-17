@@ -245,3 +245,36 @@ def test_markdown_render_strips_attacker_controlled_link_in_title(sample_record)
     )
     out = render_markdown(record)
     assert "javascript:" not in out.lower()
+
+
+# alpha8 RunRecord additions — qa-suggested coverage gaps
+def test_markdown_renders_pat_user_identity_in_header(sample_record):
+    """alpha8: executor identity surfaces in markdown header when present."""
+    sample_record.pat_user_identity = "compliance-officer-jane"
+    sample_record.pat_user_id = 42
+    sample_record.orchestrator_version = "0.2.0a8"
+    out = render_markdown(sample_record)
+    assert "**Executor (PAT user):** compliance-officer-jane (id=42)" in out
+    assert "**Orchestrator version:** 0.2.0a8" in out
+
+
+def test_markdown_omits_executor_id_when_none(sample_record):
+    """alpha8: pat_user_id=None branch drops the id-suffix cleanly."""
+    sample_record.pat_user_identity = "user-without-id"
+    sample_record.pat_user_id = None
+    out = render_markdown(sample_record)
+    assert "**Executor (PAT user):** user-without-id" in out
+    assert "id=" not in out
+
+
+def test_markdown_sanitizes_pat_user_identity_against_injection(sample_record):
+    """alpha8 + appsec: a hostile /api/v4/user response must not leak Markdown
+    structural injection through pat_user_identity into the run-report header.
+    """
+    sample_record.pat_user_identity = "evil](javascript:alert(1))"
+    sample_record.pat_user_id = 99
+    out = render_markdown(sample_record)
+    # The literal javascript: scheme must not survive sanitization
+    assert "javascript:" not in out.lower()
+    # The closing ]( injection attempt should not create a clickable link
+    assert "[evil](javascript:" not in out
