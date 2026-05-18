@@ -101,6 +101,14 @@ def resolve(
                 )
             )
         elif d.action == PartitionAction.CONFIRM_AND_REMEDIATE:
+            # v0.2.0-rc1.post2: concat the DAP reasoning text into the audit
+            # rationale (mirror of the DISMISS branch at line 97). Before
+            # post2, the CONFIRM path passed only `d.reason` (the partition-
+            # stage label "TP from DAP flow; confirm + remediate (M4 attaches
+            # issue)"), discarding the LLM's actual reasoning_text — the
+            # audit-comment caught by the rc1 integration check on the test finding cited
+            # only the hardcoded fallback. Agent-systems reviewer flagged
+            # this as a SOX §404 / EU AI Act Art. 12 audit-trail gap.
             confirm_outcome = _mutate_state(
                 orch=orch,
                 d=d,
@@ -111,7 +119,7 @@ def resolve(
                 unknown_failure_kind=ResolutionKind.CONFIRM_FAILED_UNKNOWN,
                 run_id=run_id,
                 attestation_ref=None,
-                rationale=d.reason,
+                rationale=(reasoning_by_gid.get(d.vuln_gid, "") + " " + d.reason),
                 result_key="vulnerabilityConfirm",
                 outcome_cls=ResolutionOutcome,
             )
