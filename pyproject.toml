@@ -12,6 +12,12 @@ dependencies = [
     "PyYAML==6.0.2",
 ]
 
+[project.urls]
+Homepage = "https://gitlab.example.com/your-group/dap-vuln-orchestrator"
+Repository = "https://gitlab.example.com/your-group/dap-vuln-orchestrator"
+Issues = "https://gitlab.example.com/your-group/dap-vuln-orchestrator"
+Changelog = "https://gitlab.example.com/your-group/dap-vuln-orchestrator"
+
 [project.optional-dependencies]
 dev = [
     "pytest==8.3.3",
