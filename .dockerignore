@@ -20,6 +20,7 @@ runs
 *.env
 *.env.local
 .config.yml
+config.yml
 tests
 ci-templates
 docs

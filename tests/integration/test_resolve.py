@@ -98,7 +98,7 @@ def _issue_create_response(iid: int) -> MagicMock:
         "id": 9001,
         "iid": iid,
         "web_url": f"https://x/issues/{iid}",
-        "title": "Investigate vulnerability: x",
+        "title": "SAST remediation: x",
         "confidential": True,
     }
     return resp
@@ -226,12 +226,12 @@ def test_partition_then_resolve_writes_rendered_body_into_issue_post(mock_sessio
     assert body["confidential"] is True
     description = body["description"]
     # The rendered body has the expected section headers + run_id back-reference.
-    assert "Issue created from vulnerability" in description
-    assert "### Scanner" in description
-    assert "### Orchestrator FP-detection reasoning" in description
+    assert "Source finding:" in description
+    assert "- Scanner:" in description
+    assert "## Duo reasoning" in description
     assert "testrun-body" in description
     # The footer disclaimer is present.
-    assert "operational artifact" in description
+    assert "For the full record" in description
 
 
 def test_dry_run_skips_all_state_mutating_calls(mock_session):

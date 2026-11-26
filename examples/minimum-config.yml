@@ -1,0 +1,18 @@
+# Minimum-viable orchestrator config — copy + adjust + dry-run.
+#
+# The orchestrator fills in every other knob from built-in defaults.
+# See docs/configuration.md for the full annotated schema.
+#
+# Token: NEVER in this file. Always supplied via GL_PAT env var.
+#
+# First run pattern:
+#   GL_PAT='glpat-...' python -m gitlab_dap_vuln_orchestrator \
+#     --config config.yml --dry-run --verbose run
+
+gitlab:
+  host: https://gitlab.example.com
+  project: your-group/your-project
+
+selection:
+  severity: [high]
+  max_vulns: 5

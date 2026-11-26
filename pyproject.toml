@@ -1,10 +1,15 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "gitlab-dap-vuln-orchestrator"
 version = "0.2.0a8"
 description = "External Python orchestrator for GitLab Duo Agent Platform vulnerability flows"
 requires-python = ">=3.11"
 authors = [{ name = "Falko Sieverding", email = "falko@universalamateur.net" }]
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 readme = "README.md"
 dependencies = [
     "requests==2.32.3",

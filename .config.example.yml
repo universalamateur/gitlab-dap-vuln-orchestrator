@@ -1,0 +1,74 @@
+# gitlab-dap-vuln-orchestrator — example configuration
+#
+# Copy to ./config.yml (gitignored) and fill in. Token NEVER goes in this file.
+# See docs/configuration.md for search order and field definitions.
+
+gitlab:
+  host: https://gitlab.example.com           # env: GITLAB_HOST
+  project: group/path/to/project     # env: PROJECT
+  # GL_PAT loaded from env only — never put it in this file.
+  # Config loader fail-fasts (exit 5) if a token-shaped value appears here.
+
+selection:
+  severity: [critical, high]         # env: SEVERITY
+  report_types: [sast]               # env: REPORT_TYPES
+  max_vulns: 100                     # env: MAX_VULNS
+
+triage:
+  flow_definition: sast_fp_detection/v1
+  poll_timeout_seconds: 120
+  max_concurrent_flows: 3            # env: DAP_CONCURRENCY
+  agent_privileges_set: standard     # named privilege set
+  # v0.2 M8: 18.11+ Dedicated auth — AI Catalog item-consumer id for the
+  # project's `sast_fp_detection/v1` registration. Obtain via Admin UI →
+  # Settings → AI → AI Catalog item consumers. Leave unset on 18.10.x.
+  # env: AI_CATALOG_ITEM_CONSUMER_ID; CLI: --ai-catalog-item-consumer-id
+  # ai_catalog_item_consumer_id: 12345
+
+partition:
+  # Automatic false-positive dismissal is disabled by default.
+  # never : log all classifications; no auto-dismissals.
+  auto_dismiss: never
+  confidence_markers:                # legacy v0.1 regex fallback; M2+ prefers latestFlag.status
+    - "false positive with high confidence"
+    - "no exploitable path"
+    - "input is sanitized"
+
+  # v0.2 M3 auto-dismiss-FP attestation block (SOX §404 / SOC 2 CC6.3 /
+  # EU AI Act Art. 14). Default mode=never → all FPs route to HUMAN_REVIEW.
+  # To enable auto-dismiss, set mode=attested AND populate all three
+  # attestation fields. Orchestrator exits 5 at config-load if any field
+  # is missing; exits 6 at startup if attested_by matches the PAT user's
+  # username / name / email. attested_by must be a username or role identifier.
+  # attestation_ref must be a URI
+  # (http(s)://, jira:, gitlab:).
+  #
+  # auto_dismiss_fp:
+  #   mode: attested
+  #   attestation_ref: "https://example.com/sox-controls/2026-Q2-vuln-fp-auto-dismiss"
+  #   attested_by: "compliance-officer-jane"     # username/role-id; NOT email
+  #   attested_at: "2026-05-15T10:00:00Z"        # ISO 8601 UTC
+  #   threshold: 0.9                              # min 0.7; auditor-justifiable
+
+resolve:
+  issue_grouping: file               # file | cwe | per-vuln
+  default_reviewers: []              # e.g. ["@appsec", "@security-champion"]
+  v2:
+    enabled: auto                    # auto | always | never
+    severity_gate: [critical, high]
+
+validate:
+  enabled: true
+  pipeline_timeout_minutes: 30
+  expect_vmp_auto_resolve: true
+
+reporting:
+  output_dir: runs                   # creates runs/<timestamp>/
+  formats: [json, markdown]
+  report_to_issue: null              # IID to post markdown summary as comment
+
+operational:
+  http_timeout_seconds: 30
+  max_failures: 5                    # env: MAX_FAILURES
+  retry_attempts: 3
+  log_level: INFO                    # env: LOG_LEVEL

@@ -29,8 +29,8 @@ def _classification_label(c: Classification | None) -> str:
 _DRY_RUN_BANNER = (
     "> **[DRY RUN]** — this run skipped every state-mutating call "
     "(DAP trigger, vulnerabilityConfirm/Dismiss/Resolve, REST issue create, "
-    "vulnerabilityIssueLinkCreate). The counts below show what WOULD have "
-    "happened; the project state is unchanged."
+    "vulnerabilityIssueLinkCreate). The report records the findings read "
+    "from GitLab and any simulated outcomes."
 )
 
 
@@ -130,7 +130,7 @@ def _render_counts(record: RunRecord) -> list[str]:
         )
         auto_dismiss_label = f"Auto-dismissed (FP){suffix}"
     selected = len(record.vulns)
-    triaged = len(record.triage)
+    triaged = 0 if record.dry_run else len(record.triage)
     dismissed = counts_by_kind.get(ResolutionKind.DISMISSED, 0)
     confirmed = counts_by_kind.get(ResolutionKind.CONFIRMED, 0)
     issues = counts_by_kind.get(ResolutionKind.ISSUE_LINKED, 0)

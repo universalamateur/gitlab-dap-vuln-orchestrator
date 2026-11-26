@@ -1,21 +1,4 @@
-"""Stage 4: RESOLVE — execute the per-vuln state-transition mutations + (M4)
-one-issue-per-vuln creation for CONFIRM_AND_REMEDIATE.
-
-v0.2 M3 shipped the per-vuln state-machine paths (`DISMISS_VIA_FP_FLAG` /
-`CONFIRM_AND_REMEDIATE` / `RESOLVE_DETECTED_GONE`). v0.2 M4 extends
-`CONFIRM_AND_REMEDIATE`: after `vulnerabilityConfirm` succeeds, the
-orchestrator renders the UI-shape issue body (per
-`docs/dap-fp-flow-behavior.md` §7 trace), creates the issue via REST `POST
-/api/v4/projects/:id/issues`, and links the vuln↔issue via GraphQL
-`vulnerabilityIssueLinkCreate`. The v0.1.x file-grouped legacy branches
-(`DISMISS_AS_FP` / `CREATE_ISSUE` / `TRIGGER_RESOLVE`) are removed in this
-milestone per V0.2-PUNCHLIST §23.
-
-`developer/v1` workflow trigger is NOT wired in this M4 cut — it remains
-gated on E10/E11 live verification on `fixture-instance` (18.10.5). When that
-lands, the resolve stage gains a `WorkflowTrigger.trigger_developer_v1`
-call after the link succeeds.
-"""
+"""Apply selected state transitions and create linked remediation issues."""
 from __future__ import annotations
 
 import datetime
@@ -33,7 +16,7 @@ from ..domain import PartitionAction, ResolutionKind
 from ..domain.audit import AuditAction, format_mutation_comment
 from ..domain.triage import PartitionDecision
 from ..domain.vulnerability import Vulnerability
-from ..reporting.issue_body_template import render_issue_body, render_issue_title
+from ..reporting.issue_report import render_issue_body, render_issue_title
 
 if TYPE_CHECKING:
     from ..orchestrator import Orchestrator, ResolutionOutcome, TriageResult
@@ -101,14 +84,7 @@ def resolve(
                 )
             )
         elif d.action == PartitionAction.CONFIRM_AND_REMEDIATE:
-            # v0.2.0-rc1.post2: concat the DAP reasoning text into the audit
-            # rationale (mirror of the DISMISS branch at line 97). Before
-            # post2, the CONFIRM path passed only `d.reason` (the partition-
-            # stage label "TP from DAP flow; confirm + remediate (M4 attaches
-            # issue)"), discarding the LLM's actual reasoning_text — the
-            # audit-comment caught by the rc1 integration check on the test finding cited
-            # only the hardcoded fallback. Agent-systems reviewer flagged
-            # this as a SOX §404 / EU AI Act Art. 12 audit-trail gap.
+            # Keep the Duo rationale with the partition decision in the audit record.
             confirm_outcome = _mutate_state(
                 orch=orch,
                 d=d,
@@ -191,7 +167,7 @@ def _create_and_link_issue(
     run_id: str,
     outcome_cls: type,
 ):
-    """Render the UI-shape body + POST the issue + link the vuln to it.
+    """Render the remediation issue, post it, and link it to the finding.
 
     M4 emits a separate outcome per vuln for the issue-creation result so the
     run-report distinguishes "CONFIRM succeeded, issue creation failed"

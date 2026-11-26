@@ -99,11 +99,7 @@ def _build_context(cfg: Config) -> OrchestratorContext:
     except Exception as exc:
         LOG.warning("could not resolve PAT-user identity for issue-body: %s", exc)
 
-    # Reviewer-Compliance finding #2: surface the UK FCA SYSC 9.1.1R 5-year
-    # retention mismatch when auto_dismiss_fp.mode=attested is set without a
-    # records-retention override. Also emit a structured LOG.warning per
-    # reviewer-secops finding #1 so SIEM ingestion captures the ICFR-control
-    # activation event without parsing raw stderr.
+    # Record activation of the dismissal policy in the operator log.
     if cfg.auto_dismiss_fp.mode == "attested":
         LOG.warning(
             "attested_mode_activated mode=attested attestation_ref=%s",
@@ -114,12 +110,8 @@ def _build_context(cfg: Config) -> OrchestratorContext:
             },
         )
         click.echo(
-            "Warning: auto_dismiss_fp.mode=attested activates ICFR-relevant "
-            "automated controls. Confirm your records-retention policy "
-            "satisfies UK FCA SYSC 9.1.1R (>= 5 years where applicable), "
-            "EU AI Act Art. 12(4) (high-risk-system logging), and NIS2 "
-            "Art. 21(3) (incident-record retention). See "
-            "docs/dap-fp-flow-behavior.md §10.2.1.",
+            "Warning: automatic false-positive dismissal is enabled. "
+            "Verify the referenced approval and retain the resulting audit records.",
             err=True,
         )
 
@@ -212,7 +204,7 @@ def _exit_code_for_record(record: RunRecord) -> int:
                    "flow. REQUIRED on 18.11+ Dedicated tenants without "
                    "composite-identity binding (otherwise Gate 3 trips: "
                    "'Service account is required'). Obtain via the admin UI "
-                   "registration step — see DAP-AUTH-CONSTRAINTS.md §4. "
+                   "registration step. "
                    "Unused on 18.10.x.")
 @click.option("--dry-run/--no-dry-run", "dry_run", default=None,
               help="Skip all state-mutating calls (DAP trigger, vuln mutations, "
@@ -371,7 +363,7 @@ def run_command(ctx: click.Context) -> None:
         if count > 0:
             click.echo(
                 f"WARNING: {count} vuln(s) hit {fk} — the PAT user likely "
-                "lacks Maintainer+ / admin (see DAP-AUTH-CONSTRAINTS.md §3.8.1).",
+                "lacks the permissions required for the configured operation.",
                 err=True,
             )
     for fk in unknown_failure_kinds:

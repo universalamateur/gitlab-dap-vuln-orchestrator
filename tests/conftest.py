@@ -17,6 +17,15 @@ def load_fixture(relative_path: str) -> dict:
         return json.load(fp)
 
 
+@pytest.fixture(autouse=True)
+def block_real_http(monkeypatch):
+    """Require each HTTP test to supply its own transport double."""
+    def reject_request(session, method, url, **kwargs):
+        pytest.fail(f"Unexpected outbound HTTP ({method}); supply a mock transport")
+
+    monkeypatch.setattr(requests.Session, "request", reject_request)
+
+
 @pytest.fixture
 def mock_session() -> MagicMock:
     """A MagicMock(spec=requests.Session) with sane defaults.

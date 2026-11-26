@@ -1,0 +1,64 @@
+# Wave-execution definition consumed by examples/orchestrate-wave.py.
+#
+# Copy + edit for each wave. Real customer paths should live in your
+# operator's gitignored notes (e.g. .local/), NOT in this repo.
+
+# ----------------------------------------------------------------------
+# Runtime selector — pick how the wrapper invokes the orchestrator per
+# project. The orchestrator is single-project per run() invocation;
+# the wrapper just loops it.
+#
+#   runtime: pip
+#     Invokes `python -m gitlab_dap_vuln_orchestrator --project <p> ... run`
+#     Requires Python 3.11+ + `pip install -e .` from the repo root.
+#
+#   runtime: docker
+#     Invokes `docker run --rm -e GL_PAT <image>:<tag> --project <p> ... run`
+#     Requires Docker on the workstation; no local Python needed.
+#     Set docker_image to the customer-mirrored or registry path.
+runtime: pip
+
+# Required when runtime: docker. Build this tag from the checkout.
+docker_image: "dap-vuln-orchestrator:local"
+
+# GitLab instance the orchestrator will hit. Same for every project
+# in this wave; if you need to mix tenants, split into multiple
+# projects.yml files + run separate waves.
+gitlab_host: https://your.gitlab.example.com
+
+# Wave-level defaults — every project entry inherits these unless
+# explicitly overridden in its own block below.
+#
+# auto_dismiss_fp activates the SoX/SOC2 attestation gate. When set
+# here, every project in the wave inherits the same attestation_ref;
+# individual projects can override (see web below). Per-project
+# attestation matches EU AI Act Art. 14(4)(d) "meaningful human
+# oversight at the unit a person can reasonably supervise."
+defaults:
+  severity: [critical, high]
+  max_vulns: 50
+  phase: fp-only
+  # auto_dismiss_fp:
+  #   mode: attested
+  #   attestation_ref: "https://your-change-system/CR-2026-Q2-100"
+  #   attested_by: "compliance-officer-jane"
+  #   attested_at: "2026-05-15T10:00:00Z"
+  #   threshold: 0.9
+
+# Per-project entries. Each overrides defaults; missing keys inherit.
+# `auto_dismiss_fp` is deep-merged: keys present in the entry override
+# the same keys in the wave defaults.
+projects:
+  - path: your-group/team-alpha/service-1
+  - path: your-group/team-alpha/service-2
+    severity: [critical]          # narrower than wave default
+    max_vulns: 100
+  - path: your-group/team-beta/api
+    ai_catalog_item_consumer_id: 12345    # 18.11+ Dedicated only
+  - path: your-group/team-beta/web
+    ai_catalog_item_consumer_id: 12346
+    # Per-project attestation override (Art. 14(4)(d) per-unit oversight):
+    # auto_dismiss_fp:
+    #   attestation_ref: "https://your-change-system/CR-2026-Q2-101-team-beta-web"
+  - path: your-group/team-gamma/data-pipeline
+    max_vulns: 200                # larger backlog; bump the cap

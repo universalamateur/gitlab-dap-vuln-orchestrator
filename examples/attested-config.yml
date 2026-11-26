@@ -1,0 +1,47 @@
+# Attestation-enabled config — activates autonomous FP-dismissal under
+# SOX §404 / EU AI Act Art. 14(4)(d) / SOC 2 CC6.3 attestation discipline.
+#
+# Use this AFTER iterating with examples/minimum-config.yml on a few
+# dry-runs + live FP-only manual-review runs. See docs/configuration.md
+# §"Attestation block" + DAP-AUTH-CONSTRAINTS.md §3.8.1 for the
+# Separation-of-Duties contract.
+#
+# IMPORTANT: attested_by MUST be a DIFFERENT human identity from the
+# PAT-bound user (the one whose token is in GL_PAT). The orchestrator
+# enforces this at startup; same-identity = exit 6 (SoD violation).
+#
+# Token: NEVER in this file. Always supplied via GL_PAT env var.
+
+gitlab:
+  host: https://gitlab.example.com
+  project: your-group/your-project
+
+selection:
+  severity: [critical, high]
+  max_vulns: 100
+
+triage:
+  poll_timeout_seconds: 300
+  max_concurrent_flows: 3
+  # ai_catalog_item_consumer_id: 12345   # set on 18.11+ Dedicated only
+
+partition:
+  auto_dismiss_fp:
+    # Activate autonomous FP-dismissal at confidenceScore >= threshold.
+    mode: attested
+
+    # URI of the change-management record (Jira ticket, GitLab issue,
+    # Confluence page). NOT free text. Length cap: 200 chars.
+    attestation_ref: "https://your-confluence/sox-controls/2026-Q2-vuln-fp-auto-dismiss"
+
+    # Username or role identifier of the human who SIGNED the attestation.
+    # NOT an email. NOT the PAT-bound user (Separation of Duties).
+    attested_by: "compliance-officer-jane"
+
+    # ISO 8601 UTC timestamp when the attestation was signed.
+    attested_at: "2026-05-15T10:00:00Z"
+
+    # Minimum DAP confidence required for an autonomous dismiss to fire.
+    # Default 0.9. Floor 0.7 (lower values rejected at config-load).
+    # Lower values must be justified in attestation_ref.
+    threshold: 0.9

@@ -12,6 +12,7 @@ CLAUDE.md
 
 # Active config and secrets.
 .config.yml
+/config.yml
 .env
 *.env.local
 

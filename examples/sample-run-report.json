@@ -1,0 +1,81 @@
+{
+  "run_id": "20000101T000000Z-00000000",
+  "project_path": "your-group/your-project",
+  "version": {
+    "major": 18,
+    "minor": 10,
+    "patch": 6,
+    "raw": "18.10.6-ee",
+    "deployment": "self-managed",
+    "capabilities": {
+      "supports_aiaction_resolve": false
+    }
+  },
+  "vulns": [
+    {
+      "gid": "gid://gitlab/Vulnerability/1",
+      "title": "SQL injection",
+      "severity": "CRITICAL",
+      "state": "DETECTED",
+      "report_type": "SAST",
+      "false_positive_flag": false,
+      "location_file": "app/users.rb",
+      "location_start_line": "42",
+      "primary_cwe": "CWE-89",
+      "scanner_name": "Semgrep",
+      "has_linked_issue": false,
+      "has_linked_mr": false,
+      "web_url": "https://gitlab.example.com/your-group/your-project/-/security/vulnerabilities/1",
+      "description": "SQL injection via concatenated user input.",
+      "solution": "Use parameterized queries.",
+      "detected_at": "2026-05-01T00:00:00Z",
+      "resolved_on_default_branch": false,
+      "scanner_vendor": "GitLab",
+      "scanner_external_id": "semgrep",
+      "scanner_version": "1.0",
+      "latest_flag": null,
+      "ai_workflows": [],
+      "identifiers": [
+        {
+          "external_type": "cwe",
+          "external_id": "89",
+          "name": "CWE-89",
+          "url": null
+        }
+      ],
+      "links": []
+    }
+  ],
+  "triage": [
+    {
+      "vuln_gid": "gid://gitlab/Vulnerability/1",
+      "classification": null,
+      "reasoning_text": "[DRY RUN - trigger skipped]",
+      "ai_session_url": "[DRY RUN - not triggered]",
+      "latency_seconds": 0.0001971721649169922,
+      "flag_status": "",
+      "flag_confidence_score": null
+    }
+  ],
+  "decisions": [
+    {
+      "vuln_gid": "gid://gitlab/Vulnerability/1",
+      "action": "HUMAN_REVIEW",
+      "batch_key": null,
+      "reason": "classification=UNDETERMINED; defer to human review"
+    }
+  ],
+  "outcomes": [
+    {
+      "vuln_gid": "gid://gitlab/Vulnerability/1",
+      "kind": "HUMAN_DEFERRED",
+      "artifact_url": null,
+      "error": null
+    }
+  ],
+  "validations": [],
+  "dry_run": true,
+  "pat_user_identity": "fixture-operator",
+  "pat_user_id": 42,
+  "orchestrator_version": "0.2.0a8"
+}
