@@ -12,12 +12,6 @@ dependencies = [
     "PyYAML==6.0.2",
 ]
 
-[project.urls]
-Homepage = "https://gitlab.example.com/your-group/dap-vuln-orchestrator"
-Repository = "https://gitlab.example.com/your-group/dap-vuln-orchestrator"
-Issues = "https://gitlab.example.com/your-group/dap-vuln-orchestrator"
-Changelog = "https://gitlab.example.com/your-group/dap-vuln-orchestrator"
-
 [project.optional-dependencies]
 dev = [
     "pytest==8.3.3",
@@ -42,7 +36,4 @@ include = ["gitlab_dap_vuln_orchestrator", "tests"]
 strict = ["gitlab_dap_vuln_orchestrator/domain"]
 
 [tool.pytest.ini_options]
-markers = [
-    "smoke: opt-in tests against live GitLab (require GL_PAT)",
-]
 testpaths = ["tests"]
